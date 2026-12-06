@@ -121,16 +121,16 @@ This document analyzes the 15 primary authentication, session management, and ac
 
 ---
 
-### Threat 9: Privilege Escalation (Vertical)
-- **Risk**: Critical — A public user or lower-privileged role (`CUSTOMER` or `STAFF`) gains `ADMIN` or `SUPER_ADMIN` privileges.
+### Threat 9: Privilege Escalation (Vertical) & Unauthorized Financial Data Access
+- **Risk**: Critical — A public user or lower-privileged role (`CUSTOMER` or `STAFF`) gains `ADMIN` or `SUPER_ADMIN` privileges, or `STAFF` accesses aggregate revenue / financial analytics.
 - **Attack Scenario**:
-  - *Scenario A*: Attacker sends `{"role": "SUPER_ADMIN"}` in `POST /api/v1/auth/register` or profile update.
-  - *Scenario B*: `STAFF` user calls an admin-only endpoint to view financial reports or modify catalog prices.
+  - *Scenario A*: Attacker sends `{"role": "SUPER_ADMIN"}` in `POST /api/v1/auth/register` or `PATCH /api/v1/auth/me`.
+  - *Scenario B*: `STAFF` user calls `GET /api/v1/reports/financial` or `/api/v1/admin/users` to view financial reports or manage users.
 - **Mitigation**:
-  1. Public registration schema rejects or ignores any client-supplied `role` field and hardcodes `role = 'CUSTOMER'` in the Drizzle `INSERT`.
-  2. Every administrative and staff route is protected by server-side `requireAuth` + `requireRole(...)` middleware.
-  3. Unauthorized role access attempts are logged in `audit_logs` (`auth.rbac.denied`) and rejected with `403 Forbidden`.
-- **Verification Test**: Call `POST /api/v1/auth/register` with `"role": "ADMIN"`; verify either `400 Bad Request` or created user has `role = 'CUSTOMER'`. Call an admin endpoint with a `CUSTOMER` or `STAFF` session cookie and verify `403 Forbidden`.
+  1. Public registration schema forces `role = 'CUSTOMER'`, and `PATCH /api/v1/auth/me` (`updateAuthenticatedUserProfile`) explicitly rejects and audits (`auth.rbac.self_privilege_mutation_blocked`) any attempt to modify `role` or `status`.
+  2. Centralized permission engine ([`permissions.ts`](file:///home/codewithfred/Projects/DHS/backend/src/services/auth/permissions.ts)) and middleware ([`authorize.ts`](file:///home/codewithfred/Projects/DHS/backend/src/middleware/authorize.ts)) enforce granular `resource:action` permissions (`requirePermission`, `requireAnyPermission`, `requireAllPermissions`, `requireSelfOrPermission`, `requireAssignedOrderAccess`) against the database-backed `req.auth.user`.
+  3. `STAFF` is strictly excluded from `reports:read_financial`, `payments:read_all`, `users:read`, and `settings:update`. Both the route middleware and `getAuthorizedFinancialSummary()` reject `STAFF` with `403 Forbidden` (`auth.rbac.financial_access_denied`).
+- **Verification Test**: Call `POST /api/v1/auth/register` or `PATCH /api/v1/auth/me` with `"role": "SUPER_ADMIN"` (`403 Forbidden`). Call `GET /api/v1/reports/financial` and `GET /api/v1/admin/users` with a `CUSTOMER` or `STAFF` session cookie and verify `403 Forbidden`.
 
 ---
 

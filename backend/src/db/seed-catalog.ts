@@ -219,6 +219,61 @@ export const DEFAULT_DIGITAL_SERVICES: ReadonlyArray<
     isActive: true,
     displayOrder: 11,
   },
+  {
+    name: "Photocopying",
+    slug: "photocopying",
+    description:
+      "Clear black-and-white photocopies of documents, certificates, and IDs per page.",
+    price: "5.00",
+    currency: "KES",
+    pricingUnit: "PER_PAGE",
+    isActive: true,
+    displayOrder: 12,
+  },
+  {
+    name: "Binding & Lamination",
+    slug: "binding-lamination",
+    description:
+      "Spiral binding for reports and projects, and lamination for certificates and cards.",
+    price: "100.00",
+    currency: "KES",
+    pricingUnit: "FIXED",
+    isActive: true,
+    displayOrder: 13,
+  },
+  {
+    name: "eCitizen & KRA Services",
+    slug: "ecitizen-kra",
+    description:
+      "Help with KRA PIN registration, iTax returns, and eCitizen applications online.",
+    price: "300.00",
+    currency: "KES",
+    pricingUnit: "FIXED",
+    isActive: true,
+    displayOrder: 14,
+  },
+  {
+    name: "Graphic Design",
+    slug: "graphic-design",
+    description:
+      "Posters, flyers, business cards, and social media designs ready to print or share.",
+    price: "1000.00",
+    currency: "KES",
+    pricingUnit: "FIXED",
+    isActive: true,
+    displayOrder: 15,
+  },
+  {
+    name: "Student Applications",
+    slug: "student-applications",
+    description:
+      "Support with HELB, KUCCPS, and university or college portal applications.",
+    price: "300.00",
+    currency: "KES",
+    pricingUnit: "FIXED",
+    isActive: true,
+    displayOrder: 16,
+  },
 ];
 
 export interface SeedItemReport<T> {

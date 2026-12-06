@@ -560,7 +560,7 @@ All endpoints return JSON following a consistent envelope:
 - **Success Response (`201 Created`)**:
   - Establishes an authenticated `CUSTOMER` session: sets `dsh_session` (`HttpOnly`), clears `dsh_csrf_ctx` (`Max-Age=0`), and rotates the CSRF token to a new session-bound `csrfToken` in the JSON body.
   - Body: `{ "status": "ok", "data": { "user": { "id": "...", "firstName": "Amina", "lastName": "Mwangi", "email": "amina@example.com", "phoneNumber": "+254712345678", "role": "CUSTOMER", "status": "ACTIVE", "emailVerifiedAt": null, "phoneVerifiedAt": null }, "csrfToken": "..." } }`
-- **Anti-Enumeration Collision Handling**: If the email or phone number already belongs to an existing account, the backend still completes Argon2id hashing to equalize timing, writes `auth.register.conflict` to `audit_logs`, does **not** create a session or rotate `dsh_csrf_ctx`, and returns a generic non-enumerating error (`400 REGISTRATION_REJECTED`: `"Unable to complete registration with the provided details. If you already have an account, please sign in or use password recovery."`) without disclosing which contact field matched or revealing existing user data.
+- **Anti-Enumeration Collision, Expired Invitation Cleanup & Active Invitation Reservation Handling**: Inside the registration transaction, the backend acquires deterministic sorted `L3` identity advisory locks (`dsh_identity_email:<normalizedEmail>` and/or `dsh_identity_phone:<normalizedPhone>`). First, it locates any unresolved `user_invitations` (`accepted_at IS NULL AND revoked_at IS NULL`) matching the email or phone where `expires_at <= now()`, locks those expired invitations at `L4` (`ORDER BY id ASC FOR UPDATE`) and their outbox rows at `L5` (`ORDER BY id ASC FOR UPDATE`), sets `revoked_at = now()` (changing `delivery_status` from `'PENDING'` to `'FAILED'`, or preserving `'SENT'` if already `'SENT'`), transitions eligible `'PENDING'` or `'PROCESSING'` outbox rows to `'CANCELLED'` (scrubbing encrypted payload columns to `NULL` and setting `payload_scrubbed_at = now()`, while leaving terminal `'SENT'`/`'FAILED'`/`'CANCELLED'` outbox rows untouched), and writes `users.invitation.expired_cleanup` audit records. Next, it re-checks for any remaining **unexpired** active invitations (`expires_at > now()`) or existing `users` accounts matching the email or phone. If a valid reservation or existing user account exists, the backend completes Argon2id hashing to equalize timing, writes `auth.register.conflict` to `audit_logs`, does **not** create a customer account or session or rotate `dsh_csrf_ctx`, and returns a generic non-enumerating error (`400 REGISTRATION_REJECTED`: `"Unable to complete registration with the provided details. If you already have an account, please sign in or use password recovery."`) without disclosing which contact field matched or revealing existing user or privileged invitation data. Otherwise, customer registration proceeds normally.
 - **Errors**: `400 VALIDATION_ERROR`, `400 REGISTRATION_REJECTED`, `403 CSRF_TOKEN_INVALID`, `403 CSRF_TOKEN_EXPIRED`, `429 RATE_LIMITED`.
 
 #### 2. `POST /api/v1/auth/login`
@@ -641,28 +641,35 @@ All endpoints return JSON following a consistent envelope:
 - **Success Response (`200 OK`)**: `{ "status": "ok", "data": { "message": "If the contact channel requires verification, a new verification code has been dispatched.", "type": "EMAIL" } }`.
 - **Errors**: `400 MISSING_CONTACT_CHANNEL`, `401 UNAUTHENTICATED`, `403 CSRF_INVALID`, `429 RATE_LIMITED`, `503 SMS_VERIFICATION_UNAVAILABLE` (if `type = "PHONE"` and no SMS provider is configured).
 
+#### 12. `PATCH /api/v1/auth/me`
+- **Request Body**: `{ "firstName": "Amina", "lastName": "Mwangi" }`
+- **Success Response (`200 OK`)**: `{ "status": "ok", "data": { "user": { ... } } }`.
+- **Errors**: `400 VALIDATION_ERROR`, `401 UNAUTHENTICATED`, `403 FORBIDDEN` (if `role`, `status`, or verification fields are supplied).
+
+#### 13. Administrative User Management (`/api/v1/admin/users`)
+- **`GET /api/v1/admin/users`**: Paginated & filtered user listing (`requirePermission("users:read")`). Excludes `SUPER_ADMIN` rows for `ADMIN` callers; audits `SUPER_ADMIN` access.
+- **`GET /api/v1/admin/users/:id`**: Fetch user details (`requirePermission("users:read")`). Blocks `ADMIN` from viewing `SUPER_ADMIN` records (`403 FORBIDDEN`).
+- **`POST /api/v1/admin/users` & `POST /api/v1/admin/users/invitations`**: Enforces RBAC role-creation boundaries (`403 FORBIDDEN` for `CUSTOMER`, `STAFF`, or `ADMIN` targeting `SUPER_ADMIN`) and then blocks direct account creation with `503 INVITATION_SCHEMA_REQUIRED` until the `user_invitations` migration is applied, preventing administrator-supplied or shared temporary passwords.
+- **`PATCH /api/v1/admin/users/:id/role`**: Atomic role change (`requirePermission("users:change_role")`) with immediate session revocation and `withSuperAdminRoleGuardLock` (`409 LAST_SUPER_ADMIN_PROTECTED` when attempting to demote the last active `SUPER_ADMIN`).
+- **`PATCH /api/v1/admin/users/:id/status`**: Atomic status change (`ACTIVE` / `DISABLED`, `requirePermission("users:disable")`) with immediate session revocation on disable and `409 LAST_SUPER_ADMIN_PROTECTED` protection.
+- **`POST /api/v1/admin/users/:id/revoke-sessions`**: Administrative global session revocation (`requirePermission("users:manage")`).
+
 ---
 
 ## 10. Database Schema Gap Analysis
 
-Reviewed [`users`](file:///home/codewithfred/Projects/DHS/backend/src/db/schema/users.ts), [`sessions`](file:///home/codewithfred/Projects/DHS/backend/src/db/schema/sessions.ts), [`password_reset_tokens`](file:///home/codewithfred/Projects/DHS/backend/src/db/schema/sessions.ts#L41-L63), [`verification_tokens`](file:///home/codewithfred/Projects/DHS/backend/src/db/schema/sessions.ts#L65-L91), and [`audit_logs`](file:///home/codewithfred/Projects/DHS/backend/src/db/schema/audit.ts):
+Reviewed [`users`](file:///home/codewithfred/Projects/DHS/backend/src/db/schema/users.ts), [`sessions`](file:///home/codewithfred/Projects/DHS/backend/src/db/schema/sessions.ts), [`password_reset_tokens`](file:///home/codewithfred/Projects/DHS/backend/src/db/schema/sessions.ts#L41-L63), [`verification_tokens`](file:///home/codewithfred/Projects/DHS/backend/src/db/schema/sessions.ts#L65-L96), and [`audit_logs`](file:///home/codewithfred/Projects/DHS/backend/src/db/schema/audit.ts):
 
-### 10.1 Capabilities Fully Supported by Existing Schema (Zero Changes Required for Core Auth)
+### 10.1 Capabilities Fully Supported by Existing Schema
 - **User Accounts (`users`)**: Supports `CUSTOMER`, `STAFF`, `ADMIN`, `SUPER_ADMIN` roles, `ACTIVE`/`DISABLED` status, normalized nullable `email` and `phone_number` with `users_contact_required_chk`, `email_verified_at`, `phone_verified_at`, `last_login_at`, and Argon2id `password_hash`.
 - **Sessions (`sessions`)**: Supports SHA-256 `token_hash` (unique `varchar(128)`), `expires_at`, `revoked_at` (enabling single logout and `logout-all`), `ip_address`, `user_agent`, and `created_at`.
 - **Password Reset (`password_reset_tokens`)**: Supports SHA-256 `token_hash`, `expires_at`, and single-use `used_at`.
-- **Verification (`verification_tokens`)**: Supports `EMAIL` and `PHONE` `verification_type`, `token_hash`, `expires_at`, and single-use `used_at`.
+- **Verification (`verification_tokens`)**: Supports `EMAIL` and `PHONE` `verification_type`, `token_hash`, `attempt_count` (`CHECK (attempt_count >= 0)`, added in `0001_charming_weapon_omega.sql`), `expires_at`, and single-use `used_at`.
 - **Security Auditing (`audit_logs`)**: Supports `actor_user_id`, `action`, `entity_type`, `entity_id`, `metadata`, `ip_address`, and append-only trigger protection.
 
-### 10.2 Identified Optional / Future Schema Enhancements (Do Not Apply in Checkpoint 04.1)
-| Area | Current Schema State | Assessment & Optional Future Enhancement |
-| :--- | :--- | :--- |
-| **Session Activity Tracking** | `sessions` has `created_at`, `expires_at`, `revoked_at`, `ip_address`, `user_agent` | Sufficient for fixed-expiry server-side sessions and revocation. If last-seen activity timestamps or revocation reason codes are desired later, optional `last_active_at timestamptz` and `revoked_reason varchar(64)` columns could be added in a future migration. |
-| **Brute-Force Throttling** | No dedicated rate-limit table | Sliding-window rate limiting by IP and identifier can run in-memory inside the single `@dsh/backend` process (with failure events persisted in `audit_logs`). If multi-instance horizontal scaling is introduced later, an `auth_rate_limits` table or Redis store can be added. |
-| **OTP Attempt Counter** | `verification_tokens` has `used_at` and `expires_at` | Phone 6-digit OTP brute-force can be mitigated via endpoint rate limiting (5 attempts / 15 min) + auto-invalidating the active `PHONE` token (`used_at = now()`) after 5 failed `auth.verify_phone.failed` events in `audit_logs`, or via an optional `attempt_count integer DEFAULT 0` column on `verification_tokens`. |
-| **Password Change Timestamp** | `users` has `updated_at` and `audit_logs` records `auth.password.changed` | Because password change and password reset explicitly set `sessions.revoked_at = now()` on all prior sessions, `users.password_changed_at` is not strictly required to invalidate sessions, though it is an optional future audit convenience column. |
-
-**Conclusion**: The existing 18-table schema supports **100% of Milestone 04 authentication, session management, password recovery, verification, and RBAC requirements without requiring a mandatory migration**.
+### 10.2 Pending Schema Proposal for Token-Based Staff/Admin Invitations & Transactional Email Outbox
+- Reusing `verification_tokens` or `password_reset_tokens` for email-based staff/admin invitations would introduce ambiguous token semantics (allowing an invitation token to be consumed by `/verify-email` without setting a password, or allowing `/forgot-password` to overwrite an invitation without verifying email ownership or recording `invited_by_user_id` / `invited_role`).
+- Furthermore, because PostgreSQL commits and external HTTP email delivery (`Resend`) are not atomic, the proposed migration in [`docs/RBAC_MATRIX.md`](file:///home/codewithfred/Projects/DHS/docs/RBAC_MATRIX.md) (Section 7) pairs `user_invitations` (`delivery_status`, `provider_accepted_at`, `user_invitations_active_email_unique`, and `user_invitations_active_phone_unique`) with a transactional `user_invitation_outbox` table (`AES-256-GCM` authenticated-encrypted frozen provider request envelope + token payload scrubbed to `NULL` immediately upon `SENT`, `FAILED`, or `CANCELLED`, fenced by `lease_token` and `lease_generation`, and protected by PostgreSQL state-transition triggers and unified sorted `L3` identity advisory locks across issuance, acceptance, and registration). Accepting an invitation (`POST /api/v1/auth/accept-invitation`) creates the user (`email_verified_at = now()`, `phone_verified_at = NULL`), consumes the invitation, returns `PublicUserDto`, and leaves authentication cookies and session state untouched so the user must explicitly log in via `POST /api/v1/auth/login`. Until approved and migrated, `POST /api/v1/admin/users` and `POST /api/v1/admin/users/invitations` continue returning `503 INVITATION_SCHEMA_REQUIRED`.
 
 ---
 

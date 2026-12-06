@@ -6,6 +6,7 @@ export * from "./wifi";
 export * from "./services";
 export * from "./orders";
 export * from "./payments";
+export * from "./receipts";
 export * from "./files";
 export * from "./messages";
 export * from "./settings";
@@ -16,6 +17,8 @@ import {
   sessions,
   passwordResetTokens,
   verificationTokens,
+  userInvitations,
+  userInvitationOutbox,
 } from "./sessions";
 import { auditLogs } from "./audit";
 import { wifiPackages, wifiSessions, customerDevices } from "./wifi";
@@ -30,6 +33,7 @@ import {
   paymentAttempts,
   paymentCallbackEvents,
 } from "./payments";
+import { receipts } from "./receipts";
 import { serviceOrderFiles } from "./files";
 import { serviceOrderMessages } from "./messages";
 import { businessSettings } from "./settings";
@@ -46,6 +50,12 @@ export type NewPasswordResetToken = typeof passwordResetTokens.$inferInsert;
 
 export type VerificationToken = typeof verificationTokens.$inferSelect;
 export type NewVerificationToken = typeof verificationTokens.$inferInsert;
+
+export type UserInvitation = typeof userInvitations.$inferSelect;
+export type NewUserInvitation = typeof userInvitations.$inferInsert;
+
+export type UserInvitationOutbox = typeof userInvitationOutbox.$inferSelect;
+export type NewUserInvitationOutbox = typeof userInvitationOutbox.$inferInsert;
 
 export type AuditLog = typeof auditLogs.$inferSelect;
 export type NewAuditLog = typeof auditLogs.$inferInsert;
@@ -90,3 +100,6 @@ export type NewServiceOrderMessage = typeof serviceOrderMessages.$inferInsert;
 
 export type BusinessSetting = typeof businessSettings.$inferSelect;
 export type NewBusinessSetting = typeof businessSettings.$inferInsert;
+
+export type Receipt = typeof receipts.$inferSelect;
+export type NewReceipt = typeof receipts.$inferInsert;

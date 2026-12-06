@@ -4,6 +4,10 @@ import { env } from "./config/env";
 import { db } from "./db/client";
 import { healthRouter } from "./routes/health";
 import { AuthRouterOptions, createAuthRouter } from "./routes/auth";
+import { createAdminUsersRouter } from "./routes/admin-users";
+import { createRbacResourcesRouter } from "./routes/rbac-resources";
+import { createServiceCatalogRouter } from "./routes/service-catalog";
+import { createReceiptsRouter } from "./routes/receipts";
 import { createCsrfProtectionMiddleware } from "./middleware/csrf";
 import { DbExecutor } from "./services/auth/audit.service";
 
@@ -41,6 +45,10 @@ export function createApp(
   // API v1 Routes
   app.use("/api/v1/health", healthRouter);
   app.use("/api/v1/auth", createAuthRouter({ ...authOptions, executor }));
+  app.use("/api/v1/services", createServiceCatalogRouter(executor));
+  app.use("/api/v1/admin/users", createAdminUsersRouter(executor));
+  app.use("/api/v1", createReceiptsRouter({ executor }));
+  app.use("/api/v1", createRbacResourcesRouter(executor));
   if (extraApiV1Router) {
     app.use("/api/v1", extraApiV1Router);
   }

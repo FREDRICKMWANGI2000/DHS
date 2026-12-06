@@ -24,6 +24,8 @@
     "db:generate": "npm run db:generate --workspace=@dsh/backend",
     "db:migrate": "npm run db:migrate --workspace=@dsh/backend",
     "db:studio": "npm run db:studio --workspace=@dsh/backend",
+    "auth:bootstrap-super-admin": "npm run auth:bootstrap-super-admin --workspace=@dsh/backend",
+    "test:rbac": "npm run test:rbac --workspace=@dsh/backend",
     "test:auth": "npm run test:auth --workspace=@dsh/backend"
   }
 }

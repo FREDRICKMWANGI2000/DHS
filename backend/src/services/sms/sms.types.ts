@@ -1,5 +1,6 @@
 export type SmsDeliveryErrorCode =
   | "SMS_VERIFICATION_UNAVAILABLE"
+  | "SMS_UNAVAILABLE"
   | "SMS_INVALID_PHONE_NUMBER"
   | "SMS_PROVIDER_REJECTED"
   | "SMS_PROVIDER_NETWORK_ERROR";
@@ -25,4 +26,12 @@ export interface SmsDeliveryProvider {
     phoneNumber: string,
     code: string
   ): Promise<SmsDeliveryResult>;
+  /**
+   * Sends a plain transactional text (e.g. an e-receipt link). Implementations must not log
+   * message bodies in production, because they can carry private links.
+   */
+  sendMessage(phoneNumber: string, message: string): Promise<SmsDeliveryResult>;
 }
+
+/** Longest message we accept: three concatenated GSM-7 segments. */
+export const MAX_TRANSACTIONAL_SMS_LENGTH = 459;

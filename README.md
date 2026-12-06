@@ -164,9 +164,21 @@ npm run lint
 # Build all workspaces for production
 npm run build
 
-# Run authentication & session security infrastructure tests
+# Run authentication & RBAC security infrastructure tests
 npm run test:auth
+npm run test:rbac
+
+# Interactive CLI bootstrap for the initial SUPER_ADMIN account (masked password prompt)
+npm run auth:bootstrap-super-admin
 ```
+
+### Authentication, RBAC & Administrator Bootstrap
+- **Centralized Permission Engine (`backend/src/services/auth/permissions.ts`)**: Enforces strongly typed `resource:action` permissions across `CUSTOMER`, `STAFF`, `ADMIN`, and `SUPER_ADMIN` roles using database-backed session state (`req.auth.user`).
+- **Authorization Middleware & Ownership Guards (`backend/src/middleware/authorize.ts` & `backend/src/services/auth/resource-access.service.ts`)**: Provides `requirePermission`, `requireAnyPermission`, `requireAllPermissions`, `requireSelfOrPermission`, and `requireAssignedOrderAccess`. All customer queries scope to `customer_id = req.auth.user.id`, and staff queries require an active `staff_assignments` record (`unassigned_at IS NULL`). `STAFF` is strictly blocked from aggregate financial reports (`reports:read_financial`).
+- **`SUPER_ADMIN` Bootstrap & Concurrency Guard (`backend/scripts/bootstrap-super-admin.ts`)**:
+  - Interactive CLI (`npm run auth:bootstrap-super-admin`) with terminal password echo disabled and CLI password flags prohibited.
+  - Serializes initial bootstrap and all `SUPER_ADMIN` role/status mutations via `SELECT pg_advisory_xact_lock(hashtextextended('dsh_super_admin_role_guard', 0))` + deterministic `FOR UPDATE` row locking (`withSuperAdminRoleGuardLock`), preventing duplicate bootstrap or removal/demotion of the last active `SUPER_ADMIN` (`409 LAST_SUPER_ADMIN_PROTECTED`).
+- **Staff/Admin Invitation Schema Status**: Controlled account provisioning is available via `POST /api/v1/admin/users`. Email-token invitations (`POST /api/v1/admin/users/invitations`) await review and approval of the proposed `user_invitations` table migration documented in `docs/RBAC_MATRIX.md`.
 
 ### Required Authentication Environment Variables (`.env.local`)
 - `SESSION_SECRET`: Cryptographically strong random secret (minimum **32 characters**) used for HMAC-SHA256 CSRF token signing and domain-separated OTP hashing. Validated at runtime by `backend/src/config/env.ts` (rejects missing, short, or production placeholder values).
