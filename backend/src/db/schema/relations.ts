@@ -4,6 +4,8 @@ import {
   sessions,
   passwordResetTokens,
   verificationTokens,
+  userInvitations,
+  userInvitationOutbox,
 } from "./sessions";
 import { auditLogs } from "./audit";
 import { wifiPackages, wifiSessions, customerDevices } from "./wifi";
@@ -26,6 +28,12 @@ export const usersRelations = relations(users, ({ many }) => ({
   sessions: many(sessions),
   passwordResetTokens: many(passwordResetTokens),
   verificationTokens: many(verificationTokens),
+  invitationsSent: many(userInvitations, {
+    relationName: "invitedByUserInvitations",
+  }),
+  invitationsAccepted: many(userInvitations, {
+    relationName: "acceptedUserInvitations",
+  }),
   auditLogs: many(auditLogs),
   wifiSessions: many(wifiSessions),
   customerDevices: many(customerDevices),
@@ -65,6 +73,36 @@ export const verificationTokensRelations = relations(
     user: one(users, {
       fields: [verificationTokens.userId],
       references: [users.id],
+    }),
+  })
+);
+
+export const userInvitationsRelations = relations(
+  userInvitations,
+  ({ one }) => ({
+    invitedByUser: one(users, {
+      fields: [userInvitations.invitedByUserId],
+      references: [users.id],
+      relationName: "invitedByUserInvitations",
+    }),
+    acceptedUser: one(users, {
+      fields: [userInvitations.acceptedUserId],
+      references: [users.id],
+      relationName: "acceptedUserInvitations",
+    }),
+    outbox: one(userInvitationOutbox, {
+      fields: [userInvitations.id],
+      references: [userInvitationOutbox.invitationId],
+    }),
+  })
+);
+
+export const userInvitationOutboxRelations = relations(
+  userInvitationOutbox,
+  ({ one }) => ({
+    invitation: one(userInvitations, {
+      fields: [userInvitationOutbox.invitationId],
+      references: [userInvitations.id],
     }),
   })
 );

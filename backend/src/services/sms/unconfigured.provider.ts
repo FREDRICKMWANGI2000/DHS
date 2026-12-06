@@ -37,6 +37,29 @@ export class UnconfiguredSmsDeliveryProvider implements SmsDeliveryProvider {
         "No live SMS delivery provider is configured. Real phone OTP verification requires an SMS provider integration.",
     };
   }
+
+  public async sendMessage(
+    phoneNumber: string,
+    _message: string
+  ): Promise<SmsDeliveryResult> {
+    try {
+      normalizePhoneNumber(phoneNumber);
+    } catch {
+      return {
+        delivered: false,
+        provider: this.providerName,
+        errorCode: "SMS_INVALID_PHONE_NUMBER",
+        errorReason: "Phone number must be a valid Kenyan or E.164 phone number.",
+      };
+    }
+
+    return {
+      delivered: false,
+      provider: this.providerName,
+      errorCode: "SMS_UNAVAILABLE",
+      errorReason: "No live SMS delivery provider is configured.",
+    };
+  }
 }
 
 export const defaultSmsDeliveryProvider: SmsDeliveryProvider =

@@ -61,3 +61,10 @@ export const messageVisibilityEnum = pgEnum("message_visibility", [
   "CUSTOMER",
   "INTERNAL",
 ]);
+
+export const receiptSmsStatusEnum = pgEnum("receipt_sms_status", [
+  "PENDING",
+  "SENT",
+  "FAILED",
+  "NO_PHONE",
+]);

@@ -646,6 +646,8 @@ export async function invalidateSessionsOnAccountDisable(
   );
 }
 
+const singleExecutorAdvisoryQueues = new WeakMap<object, Promise<unknown>>();
+
 /**
  * Reusable transaction-level serialization helper for privileged SUPER_ADMIN role/status mutations.
  * Acquires `pg_advisory_xact_lock(hashtextextended('dsh_super_admin_role_guard', 0))` and locks
@@ -658,7 +660,7 @@ export async function withSuperAdminRoleGuardLock<T>(
   ) => Promise<T>,
   executor: DbExecutor = db
 ): Promise<T> {
-  return runInTransactionIfPossible(executor, async (tx) => {
+  const executeLocked = async (tx: DbExecutor): Promise<T> => {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended('dsh_super_admin_role_guard', 0));`
     );
@@ -669,5 +671,31 @@ export async function withSuperAdminRoleGuardLock<T>(
 
     const activeSuperAdminIds = lockedResult.rows.map((r) => r.id);
     return fn(tx, activeSuperAdminIds);
+  };
+
+  if (executor === db) {
+    return db.transaction(async (tx) =>
+      executeLocked(tx as unknown as DbExecutor)
+    );
+  }
+
+  const prev = singleExecutorAdvisoryQueues.get(executor) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
   });
+  singleExecutorAdvisoryQueues.set(
+    executor,
+    prev.then(
+      () => gate,
+      () => gate
+    )
+  );
+
+  await prev.catch(() => undefined);
+  try {
+    return await executeLocked(executor);
+  } finally {
+    release();
+  }
 }

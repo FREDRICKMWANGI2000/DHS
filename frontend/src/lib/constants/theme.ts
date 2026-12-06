@@ -3,16 +3,17 @@
  * Tagline: "Connect • Create • Get Things Done"
  */
 
+/** Mirrors the CSS custom properties in src/app/globals.css — keep both in sync. */
 export const DSH_COLORS = {
-  black: '#0A0A0A',
-  warmWhite: '#FAFAF7',
-  gold: '#C9A227',
-  goldBright: '#FFD700',
-  white: '#FFFFFF',
-  surfaceDark: '#141414',
-  borderDark: '#262626',
-  textMuted: '#A1A1AA',
-  whatsappGreen: '#25D366',
+  charcoal: "#1D1D1F",
+  orange: "#FF6115",
+  orangeInk: "#C2410C",
+  orangeSoft: "#FFF1E8",
+  porcelain: "#FFFCF4",
+  white: "#FFFFFF",
+  muted: "#5F6368",
+  line: "#ECE6DA",
+  whatsappGreen: "#25D366",
 } as const;
 
 export const DSH_BRAND = {
@@ -21,6 +22,9 @@ export const DSH_BRAND = {
   tagline: 'Connect • Create • Get Things Done',
   description: 'High-speed Wi-Fi, professional document creation, and digital cyber services.',
   location: 'Kenya',
+  /** The only public contact channel the business has configured. */
+  whatsappNumber: '254794400999',
+  whatsappDisplay: '0794 400 999',
   currency: 'KES',
 } as const;
 

@@ -17,6 +17,7 @@ import {
   registerCustomer,
   toPublicUserDto,
 } from "../services/auth/auth.service";
+import { updateAuthenticatedUserProfile } from "../services/auth/resource-access.service";
 import {
   DEFAULT_FORGOT_PASSWORD_IDENTIFIER_MAX,
   requestPasswordReset,
@@ -393,6 +394,35 @@ export function createAuthRouter(
       sendSuccess(res, 200, {
         user: safeUser,
       });
+    }
+  );
+
+  /**
+   * PATCH /api/v1/auth/me
+   * Updates the current authenticated user's permitted profile fields (`firstName`, `lastName`).
+   * Rejects any attempt to modify `role`, `status`, or verification state with 403 FORBIDDEN.
+   */
+  router.patch(
+    "/me",
+    requireAuth,
+    async (req: Request, res: Response): Promise<void> => {
+      try {
+        const updatedUser = await updateAuthenticatedUserProfile(
+          req.auth!.user,
+          req.body,
+          getSafeClientIp(req),
+          executor
+        );
+        sendSuccess(res, 200, {
+          user: updatedUser,
+        });
+      } catch (err: unknown) {
+        if (err instanceof AuthDomainError) {
+          sendError(res, err.statusCode, err.code, err.message);
+          return;
+        }
+        sendError(res, 500, "INTERNAL_ERROR", "Internal server error");
+      }
     }
   );
 
