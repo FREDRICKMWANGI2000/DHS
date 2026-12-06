@@ -1,0 +1,40 @@
+# Render Blueprint for the DSH API and its PostgreSQL database.
+# The website is deployed separately on Vercel (see docs/DEPLOYMENT.md).
+databases:
+  - name: dsh-db
+    plan: free
+    databaseName: dsh_db
+    user: dsh_user
+
+services:
+  - type: web
+    name: dsh-api
+    runtime: node
+    plan: free
+    # Install from the monorepo root (npm workspaces). Dev dependencies are needed to compile
+    # TypeScript and to run drizzle-kit migrations and the catalog seed at start-up.
+    buildCommand: npm ci --include=dev && npm run build --workspace=@dsh/backend
+    # Migrations and the catalog seed are idempotent: they apply only what is missing and keep
+    # admin edits. They run on each start because the free plan has no pre-deploy step.
+    startCommand: npm run db:migrate --workspace=@dsh/backend && npm run db:seed --workspace=@dsh/backend && npm run start --workspace=@dsh/backend
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: dsh-db
+          property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
+      # Vercel (rewrite proxy) -> Render load balancer -> API.
+      - key: TRUST_PROXY_HOPS
+        value: "2"
+      # Your Vercel website address, e.g. https://dsh.vercel.app (no trailing slash). Set after the
+      # first Vercel deploy; logins are rejected until it matches.
+      - key: FRONTEND_URL
+        sync: false
+      - key: GATEWAY_SIMULATED
+        value: "true"

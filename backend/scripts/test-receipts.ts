@@ -79,7 +79,9 @@ test("successful Wi-Fi payment -> receipt issued once, SMS link opens it, other 
     const payment = await seedWifiPayment(tx);
     const first = await handlePaymentSucceeded(payment.id, { executor: tx, smsProvider: sms, appUrl: APP });
     assert.equal(first.sms?.status, "SENT");
-    assert.match(first.receipt.receiptNumber, /^DSH-261204-[2-9A-HJ-NP-Z]{6}$/);
+    // Receipt numbers carry the issue date (UTC); compare against today rather than a fixed date.
+    const issuedOn = new Date().toISOString().slice(2, 10).replace(/-/g, "");
+    assert.match(first.receipt.receiptNumber, new RegExp(`^DSH-${issuedOn}-[2-9A-HJ-NP-Z]{6}$`));
     assert.equal(sms.sentMessages.length, 1);
     const message = sms.sentMessages[0].message;
     assert.equal(sms.sentMessages[0].phoneNumber, "+254794400999");

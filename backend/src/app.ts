@@ -19,8 +19,10 @@ export function createApp(
   const app = express();
 
   app.disable("x-powered-by");
-  // Do not trust arbitrary X-Forwarded-For headers unless behind a explicitly configured trusted proxy
-  app.set("trust proxy", false);
+  // Do not trust arbitrary X-Forwarded-For headers unless behind explicitly configured trusted proxies.
+  // TRUST_PROXY_HOPS is the number of proxies in front of the API (e.g. 2 for Vercel rewrite -> Render);
+  // without it every visitor would share one IP and one rate-limit bucket.
+  app.set("trust proxy", env.trustProxyHops > 0 ? env.trustProxyHops : false);
 
   app.use(
     cors({

@@ -117,9 +117,21 @@ export function isResendConfigured(
   }
 }
 
+/** Parses TRUST_PROXY_HOPS: a whole number from 0 to 5. Anything else is a configuration error. */
+export function parseTrustProxyHops(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return 0;
+  const hops = Number(raw.trim());
+  if (!Number.isInteger(hops) || hops < 0 || hops > 5) {
+    throw new Error("Invalid 'TRUST_PROXY_HOPS': must be a whole number from 0 to 5.");
+  }
+  return hops;
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   port: Number(process.env.BACKEND_PORT || process.env.PORT || 4000),
+  /** Number of trusted reverse proxies in front of the API. 0 (default) trusts none. */
+  trustProxyHops: parseTrustProxyHops(process.env.TRUST_PROXY_HOPS),
   frontendUrl:
     process.env.FRONTEND_URL ||
     process.env.NEXT_PUBLIC_APP_URL ||
