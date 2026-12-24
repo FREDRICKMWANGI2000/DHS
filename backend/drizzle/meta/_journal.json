@@ -29,6 +29,27 @@
       "when": 1796391851856,
       "tag": "0003_perfect_speed",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798002137037,
+      "tag": "0004_wifi_gateway_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798004626222,
+      "tag": "0005_mpesa_sandbox_reconciliation",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798010152801,
+      "tag": "0006_guest_checkout_device_identity",
+      "breakpoints": true
     }
   ]
 }

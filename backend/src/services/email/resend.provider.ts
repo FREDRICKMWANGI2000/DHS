@@ -1,11 +1,13 @@
 import { env, validateResendConfig } from "../../config/env";
 import {
+  renderPasswordChangedEmailTemplate,
   renderPasswordResetEmailTemplate,
   renderVerificationEmailTemplate,
 } from "./email.templates";
 import {
   EmailDeliveryProvider,
   EmailDeliveryResult,
+  SendPasswordChangedEmailParams,
   SendPasswordResetEmailParams,
   SendVerificationEmailParams,
 } from "./email.types";
@@ -89,6 +91,18 @@ export class ResendEmailDeliveryProvider implements EmailDeliveryProvider {
     params: SendPasswordResetEmailParams
   ): Promise<EmailDeliveryResult> {
     const rendered = renderPasswordResetEmailTemplate(params);
+    return this.dispatchEmail({
+      toEmail: params.toEmail,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+    });
+  }
+
+  public async sendPasswordChangedEmail(
+    params: SendPasswordChangedEmailParams
+  ): Promise<EmailDeliveryResult> {
+    const rendered = renderPasswordChangedEmailTemplate(params);
     return this.dispatchEmail({
       toEmail: params.toEmail,
       subject: rendered.subject,

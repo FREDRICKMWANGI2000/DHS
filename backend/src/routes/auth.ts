@@ -26,6 +26,8 @@ import {
 import {
   DEFAULT_MAX_PHONE_OTP_ATTEMPTS,
   DEFAULT_VERIFICATION_RESEND_COOLDOWN_MS,
+  issueAndSendEmailVerification,
+  requestPublicEmailVerification,
   resendVerificationForUser,
   verifyEmailToken,
   verifyPhoneOtp,
@@ -77,6 +79,8 @@ export interface AuthRouterOptions {
   verifyEmailIpMax?: number;
   resendVerificationIpMax?: number;
   resendVerificationUserMax?: number;
+  /** Public `/verification/resend` requests allowed per email address per window (default 3). */
+  publicResendVerificationEmailMax?: number;
   verifyPhoneIpMax?: number;
   forgotPasswordIpMax?: number;
   forgotPasswordIdentifierMax?: number;
@@ -229,8 +233,8 @@ export function createAuthRouter(
    * Public customer registration endpoint.
    * - Protected by CSRF middleware and IP rate limiting before Argon2id hashing.
    * - Always creates a CUSTOMER account with ACTIVE status inside an atomic transaction.
-   * - Sets `dsh_session` HttpOnly cookie, clears `dsh_csrf_ctx`, and instructs frontend
-   *   to obtain a session-bound CSRF token via `GET /api/v1/auth/csrf`.
+   * - Requires an email address; the account starts unverified and no session is created.
+   * - Sends a 30-minute verification link; the user signs in after verifying.
    */
   router.post(
     "/register",
@@ -247,13 +251,25 @@ export function createAuthRouter(
           executor
         );
 
-        setSessionCookie(res, result.rawSessionToken, result.role);
-        clearCsrfContextCookie(res);
+        // Send the verification email straight away. A delivery problem doesn't undo the registration:
+        // the user can request a new link from the "check your email" page.
+        let verificationEmailSent = false;
+        try {
+          const issued = await issueAndSendEmailVerification(
+            result.user.id,
+            { ipAddress: getSafeClientIp(req), emailProvider, cooldownMs: 0 },
+            executor
+          );
+          verificationEmailSent = issued.emailSent;
+        } catch {
+          verificationEmailSent = false;
+        }
 
+        // No session is created: the account can sign in only after the email address is verified.
         sendSuccess(res, 201, {
           user: result.user,
-          csrfRefreshRequired: true,
-          csrfEndpoint: "/api/v1/auth/csrf",
+          verificationRequired: true,
+          verificationEmailSent,
         });
       } catch (err: unknown) {
         if (err instanceof AuthDomainError) {
@@ -459,6 +475,45 @@ export function createAuthRouter(
   );
 
   /**
+   * POST /api/v1/auth/verification/resend
+   * Public endpoint for people who can't sign in yet because their email isn't verified.
+   * - Body: `{ email }`. Always returns the same generic message (no account enumeration).
+   * - Limited per IP, per email address, and by the per-user resend cooldown.
+   */
+  router.post(
+    "/verification/resend",
+    resendVerificationIpLimiter,
+    async (req: Request, res: Response): Promise<void> => {
+      try {
+        const result = await requestPublicEmailVerification(
+          req.body,
+          {
+            ipAddress: getSafeClientIp(req),
+            emailProvider,
+            cooldownMs:
+              options.verificationCooldownMs ??
+              DEFAULT_VERIFICATION_RESEND_COOLDOWN_MS,
+            rateLimitStore,
+            identifierWindowMs: windowMs,
+            identifierMaxRequests: options.publicResendVerificationEmailMax,
+          },
+          executor
+        );
+        sendSuccess(res, 200, result);
+      } catch (err: unknown) {
+        if (err instanceof AuthDomainError) {
+          if (err.retryAfterSeconds) {
+            res.setHeader("Retry-After", String(err.retryAfterSeconds));
+          }
+          sendError(res, err.statusCode, err.code, err.message);
+          return;
+        }
+        sendError(res, 500, "INTERNAL_ERROR", "Internal server error");
+      }
+    }
+  );
+
+  /**
    * POST /api/v1/auth/resend-verification
    * Authenticated endpoint to request a fresh email verification link or phone verification OTP.
    * - Enforces that customers can only request verification for their own account.
@@ -617,6 +672,7 @@ export function createAuthRouter(
           req.body,
           {
             ipAddress: getSafeClientIp(req),
+            emailProvider,
           },
           executor
         );

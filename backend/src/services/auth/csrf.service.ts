@@ -215,32 +215,31 @@ export function verifyCsrfToken(
  */
 export function validateRequestOrigin(
   req: Pick<Request, "headers">,
-  allowedFrontendUrl: string = env.frontendUrl
+  allowed: string | string[] = env.allowedOrigins
 ): boolean {
-  let allowedOrigin: string;
-  try {
-    allowedOrigin = new URL(allowedFrontendUrl).origin;
-  } catch {
-    return false;
+  // The website origin (FRONTEND_URL) and, when configured, the captive portal origin (PORTAL_URL).
+  const allowedOrigins = new Set<string>();
+  for (const candidate of Array.isArray(allowed) ? allowed : [allowed]) {
+    try {
+      allowedOrigins.add(new URL(candidate).origin);
+    } catch {
+      /* ignore invalid entries */
+    }
   }
+  if (allowedOrigins.size === 0) return false;
+
+  const matches = (raw: unknown): boolean => {
+    if (typeof raw !== "string" || raw.trim().length === 0) return false;
+    try {
+      return allowedOrigins.has(new URL(raw.trim()).origin);
+    } catch {
+      return false;
+    }
+  };
 
   const rawOrigin = req.headers.origin;
-  if (typeof rawOrigin === "string" && rawOrigin.trim().length > 0) {
-    try {
-      return new URL(rawOrigin.trim()).origin === allowedOrigin;
-    } catch {
-      return false;
-    }
-  }
-
+  if (typeof rawOrigin === "string" && rawOrigin.trim().length > 0) return matches(rawOrigin);
   const rawReferer = req.headers.referer;
-  if (typeof rawReferer === "string" && rawReferer.trim().length > 0) {
-    try {
-      return new URL(rawReferer.trim()).origin === allowedOrigin;
-    } catch {
-      return false;
-    }
-  }
-
+  if (typeof rawReferer === "string" && rawReferer.trim().length > 0) return matches(rawReferer);
   return false;
 }

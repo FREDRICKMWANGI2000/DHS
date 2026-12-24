@@ -68,3 +68,48 @@ export const receiptSmsStatusEnum = pgEnum("receipt_sms_status", [
   "FAILED",
   "NO_PHONE",
 ]);
+
+/** Gateway operation recorded in `wifi_gateway_attempts`. */
+export const gatewayOperationEnum = pgEnum("gateway_operation", [
+  "PROVISION",
+  "REVOKE",
+  "UPDATE",
+]);
+
+/** Outcome of one gateway operation attempt. PENDING means the request is in flight (or was interrupted). */
+export const gatewayAttemptStatusEnum = pgEnum("gateway_attempt_status", [
+  "PENDING",
+  "SUCCEEDED",
+  "FAILED",
+]);
+
+/**
+ * Where an M-Pesa STK Push request stands with Safaricom (separate from the attempt's payment result):
+ * - SUBMITTING: recorded before the request is sent. If it stays here the process stopped mid-request.
+ * - ACCEPTED: Safaricom acknowledged the prompt and returned a CheckoutRequestID (not proof of payment).
+ * - SUBMIT_UNCERTAIN: the request timed out or failed in transit; Safaricom may or may not have it.
+ * - REJECTED: Safaricom definitively refused the request; no prompt was sent.
+ */
+export const mpesaRequestStateEnum = pgEnum("mpesa_request_state", [
+  "SUBMITTING",
+  "ACCEPTED",
+  "SUBMIT_UNCERTAIN",
+  "REJECTED",
+]);
+
+/**
+ * How far a Wi-Fi session's device identity has been established:
+ * - NOT_PROVIDED: no device MAC is known (e.g. an account purchase made outside the hotspot).
+ * - CLAIMED: the captive portal redirect supplied a MAC/IP. Browser-supplied, so only a claim.
+ * - VERIFIED: the network gateway confirmed the device (simulated or RouterOS; see device_verified_by).
+ * - REJECTED: the gateway confirmed the claim is false (not on the hotspot, address mismatch...).
+ */
+export const deviceIdentityStatusEnum = pgEnum("device_identity_status", [
+  "NOT_PROVIDED",
+  "CLAIMED",
+  "VERIFIED",
+  "REJECTED",
+]);
+
+/** Who pays relative to who receives the Wi-Fi: the recipient themself, or someone else. */
+export const payerRelationshipEnum = pgEnum("payer_relationship", ["SELF", "OTHER"]);

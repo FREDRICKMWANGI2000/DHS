@@ -127,6 +127,24 @@ export function parseTrustProxyHops(raw: string | undefined): number {
   return hops;
 }
 
+/**
+ * PORTAL_URL: the address hotspot devices use to open the captive portal (e.g. http://portal.dsh.lan).
+ * It is an extra allowed browser origin besides FRONTEND_URL. Must be an origin (no path).
+ */
+export function parsePortalOrigin(raw: string | undefined): string | null {
+  if (raw === undefined || raw.trim() === "") return null;
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error("Invalid 'PORTAL_URL': must be an absolute http(s) URL such as http://portal.dsh.lan.");
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) {
+    throw new Error("Invalid 'PORTAL_URL': must be an origin only (scheme, host and optional port).");
+  }
+  return url.origin;
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   port: Number(process.env.BACKEND_PORT || process.env.PORT || 4000),
@@ -136,6 +154,19 @@ export const env = {
     process.env.FRONTEND_URL ||
     process.env.NEXT_PUBLIC_APP_URL ||
     "http://localhost:3000",
+  /** Captive portal origin for hotspot devices (null when not configured). */
+  portalOrigin: parsePortalOrigin(process.env.PORTAL_URL),
+  /** Browser origins allowed for CORS and the CSRF origin check. */
+  get allowedOrigins(): string[] {
+    const list: string[] = [];
+    try {
+      list.push(new URL(this.frontendUrl).origin);
+    } catch {
+      /* invalid FRONTEND_URL: no origin allowed */
+    }
+    if (this.portalOrigin && !list.includes(this.portalOrigin)) list.push(this.portalOrigin);
+    return list;
+  },
   get databaseUrl(): string {
     return getRequiredEnv("DATABASE_URL");
   },

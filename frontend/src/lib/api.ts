@@ -27,7 +27,7 @@ export async function fetchBackendHealth(): Promise<HealthResponse> {
 }
 
 export class ApiError extends Error {
-  constructor(public readonly status: number, public readonly code: string, message: string) {
+  constructor(public readonly status: number, public readonly code: string, message: string, public readonly details: Record<string, unknown> = {}) {
     super(message);
     this.name = "ApiError";
   }
@@ -49,6 +49,6 @@ export async function apiRequest<T>(path: string, body?: unknown): Promise<T> {
   }
   const response = await fetch(`${API_BASE_URL}${path}`, init);
   const payload = await response.json().catch(() => null);
-  if (!response.ok) throw new ApiError(response.status, payload?.code ?? "REQUEST_FAILED", payload?.message || "Something went wrong. Please try again.");
+  if (!response.ok) throw new ApiError(response.status, payload?.code ?? "REQUEST_FAILED", payload?.message || "Something went wrong. Please try again.", payload?.details ?? {});
   return payload.data as T;
 }

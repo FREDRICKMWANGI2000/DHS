@@ -13,7 +13,7 @@ import {
   check,
 } from "drizzle-orm/pg-core";
 import { users } from "./users";
-import { wifiSessionStatusEnum } from "./enums";
+import { deviceIdentityStatusEnum, wifiSessionStatusEnum } from "./enums";
 
 export const wifiPackages = pgTable(
   "wifi_packages",
@@ -25,6 +25,12 @@ export const wifiPackages = pgTable(
     price: numeric("price", { precision: 10, scale: 2 }).notNull(),
     currency: varchar("currency", { length: 3 }).notNull().default("KES"),
     durationMinutes: integer("duration_minutes").notNull(),
+    // What the network gateway must apply for this package. The profile name is an internal
+    // reference (e.g. a RouterOS HotSpot user profile) and is never sent to the public API.
+    // Speeds are in kilobits per second (kbps); NULL means no per-user limit is set by DSH.
+    gatewayProfileName: varchar("gateway_profile_name", { length: 64 }),
+    downloadLimitKbps: integer("download_limit_kbps"),
+    uploadLimitKbps: integer("upload_limit_kbps"),
     isActive: boolean("is_active").notNull().default(true),
     displayOrder: integer("display_order").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -48,6 +54,18 @@ export const wifiPackages = pgTable(
     check(
       "wifi_packages_currency_len_chk",
       sql`char_length(${table.currency}) = 3`
+    ),
+    check(
+      "wifi_packages_gateway_profile_name_chk",
+      sql`${table.gatewayProfileName} IS NULL OR ${table.gatewayProfileName} ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'`
+    ),
+    check(
+      "wifi_packages_download_limit_positive_chk",
+      sql`${table.downloadLimitKbps} IS NULL OR ${table.downloadLimitKbps} > 0`
+    ),
+    check(
+      "wifi_packages_upload_limit_positive_chk",
+      sql`${table.uploadLimitKbps} IS NULL OR ${table.uploadLimitKbps} > 0`
     ),
   ]
 );
@@ -74,6 +92,13 @@ export const wifiSessions = pgTable(
     phoneNumber: varchar("phone_number", { length: 32 }).notNull(),
     clientMac: varchar("client_mac", { length: 32 }),
     clientIp: varchar("client_ip", { length: 64 }),
+    // Device identity: a MAC from the captive portal is a CLAIM until the gateway verifies it.
+    deviceIdentityStatus: deviceIdentityStatusEnum("device_identity_status").notNull().default("NOT_PROVIDED"),
+    deviceVerifiedAt: timestamp("device_verified_at", { withTimezone: true }),
+    // "simulated" or "routeros": a simulated verification never means a real device was seen.
+    deviceVerifiedBy: varchar("device_verified_by", { length: 32 }),
+    deviceCheckedAt: timestamp("device_checked_at", { withTimezone: true }),
+    deviceCheckCode: varchar("device_check_code", { length: 64 }),
     status: wifiSessionStatusEnum("status")
       .notNull()
       .default("PENDING_PAYMENT"),
@@ -94,6 +119,18 @@ export const wifiSessions = pgTable(
     index("wifi_sessions_status_expires_idx").on(table.status, table.expiresAt),
     index("wifi_sessions_phone_number_idx").on(table.phoneNumber),
     index("wifi_sessions_client_mac_idx").on(table.clientMac),
+    // One device can hold at most one active pass at a time.
+    uniqueIndex("wifi_sessions_one_active_per_mac_unique")
+      .on(table.clientMac)
+      .where(sql`${table.status} = 'ACTIVE' AND ${table.clientMac} IS NOT NULL`),
+    check(
+      "wifi_sessions_device_identity_chk",
+      sql`(${table.clientMac} IS NULL) = (${table.deviceIdentityStatus} = 'NOT_PROVIDED')`
+    ),
+    check(
+      "wifi_sessions_device_verified_chk",
+      sql`(${table.deviceIdentityStatus} = 'VERIFIED') = (${table.deviceVerifiedAt} IS NOT NULL AND ${table.deviceVerifiedBy} IS NOT NULL)`
+    ),
     check(
       "wifi_sessions_amount_positive_chk",
       sql`${table.amountSnapshot} > 0`

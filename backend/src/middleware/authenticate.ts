@@ -55,6 +55,16 @@ export function createAuthenticateMiddleware(
           return;
         }
 
+        if (result.reason === "EMAIL_NOT_VERIFIED") {
+          sendError(
+            res,
+            403,
+            "EMAIL_NOT_VERIFIED",
+            "Please verify your email address before continuing."
+          );
+          return;
+        }
+
         sendError(res, 401, "UNAUTHENTICATED", "Invalid or expired session.");
         return;
       }

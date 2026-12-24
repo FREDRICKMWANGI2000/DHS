@@ -8,7 +8,6 @@ import {
 } from "./password.service";
 import {
   createSession,
-  CreatedSessionResult,
   invalidateAllSessionsOnLogoutAll,
   invalidateSessionOnLogout,
   SafeAuthenticatedUser,
@@ -109,9 +108,11 @@ export interface RegisterRequestContext {
 
 export interface RegisterSuccessResult {
   user: PublicUserDto;
-  rawSessionToken: string;
   role: UserRole;
 }
+
+export const EMAIL_NOT_VERIFIED_MESSAGE =
+  "Please verify your email address before signing in. Check your inbox for the verification link, or request a new one.";
 
 /**
  * Registers a new CUSTOMER account and creates an authenticated session atomically.
@@ -139,6 +140,11 @@ export async function registerCustomer(
     password,
     attemptedPrivilegedFields,
   } = parsed.data;
+
+  // Public accounts sign in only after confirming an email address, so one is required here.
+  if (!email) {
+    throw new AuthDomainError(400, "VALIDATION_ERROR", "An email address is required.");
+  }
 
   // Compute Argon2id password hash before duplicate checks so response timing is uniform
   const passwordHash = await hashPassword(password);
@@ -194,68 +200,52 @@ export async function registerCustomer(
   }
 
   try {
-    const { createdUser, createdSession } = await executor.transaction(
-      async (tx) => {
-        const txExecutor = tx as unknown as DbExecutor;
+    // The account starts unverified and gets no session: the user must confirm their email first.
+    const createdUser = await executor.transaction(async (tx) => {
+      const txExecutor = tx as unknown as DbExecutor;
 
-        const [insertedUser] = await txExecutor
-          .insert(users)
-          .values({
-            firstName,
-            lastName,
-            email,
-            phoneNumber,
-            passwordHash,
-            role: "CUSTOMER",
-            status: "ACTIVE",
-            emailVerifiedAt: null,
-            phoneVerifiedAt: null,
-            lastLoginAt: new Date(),
-          })
-          .returning();
+      const [insertedUser] = await txExecutor
+        .insert(users)
+        .values({
+          firstName,
+          lastName,
+          email,
+          phoneNumber,
+          passwordHash,
+          role: "CUSTOMER",
+          status: "ACTIVE",
+          emailVerifiedAt: null,
+          phoneVerifiedAt: null,
+        })
+        .returning();
 
-        if (context.beforeSessionCommitHook) {
-          await context.beforeSessionCommitHook(txExecutor, insertedUser.id);
-        }
-
-        const sessionResult: CreatedSessionResult = await createSession(
-          {
-            userId: insertedUser.id,
-            ipAddress: context.ipAddress,
-            userAgent: context.userAgent ?? null,
-            priorRawToken: context.priorRawSessionToken ?? null,
-          },
-          txExecutor
-        );
-
-        await recordSecurityAudit(
-          {
-            actorUserId: insertedUser.id,
-            action: "auth.register.success",
-            entityType: "user",
-            entityId: insertedUser.id,
-            ipAddress: context.ipAddress,
-            metadata: {
-              role: insertedUser.role,
-              hasEmail: Boolean(email),
-              hasPhone: Boolean(phoneNumber),
-              attemptedPrivilegedFields,
-              sessionId: sessionResult.session.id,
-            },
-          },
-          txExecutor
-        );
-
-        return {
-          createdUser: insertedUser,
-          createdSession: sessionResult,
-        };
+      if (context.beforeSessionCommitHook) {
+        await context.beforeSessionCommitHook(txExecutor, insertedUser.id);
       }
-    );
+
+      await recordSecurityAudit(
+        {
+          actorUserId: insertedUser.id,
+          action: "auth.register.success",
+          entityType: "user",
+          entityId: insertedUser.id,
+          ipAddress: context.ipAddress,
+          metadata: {
+            role: insertedUser.role,
+            hasEmail: true,
+            hasPhone: Boolean(phoneNumber),
+            attemptedPrivilegedFields,
+            emailVerificationRequired: true,
+          },
+        },
+        txExecutor
+      );
+
+      return insertedUser;
+    });
 
     return {
       user: toPublicUserDto(createdUser),
-      rawSessionToken: createdSession.rawToken,
       role: createdUser.role,
     };
   } catch (err: unknown) {
@@ -447,6 +437,23 @@ export async function loginUser(
       "INVALID_CREDENTIALS",
       GENERIC_INVALID_CREDENTIALS_MESSAGE
     );
+  }
+
+  // Accounts with an email address must confirm it before they can sign in. This runs only after the
+  // password has been verified, so it reveals nothing to someone who doesn't know the password.
+  if (user.email && !user.emailVerifiedAt) {
+    await recordSecurityAudit(
+      {
+        actorUserId: user.id,
+        action: "auth.login.blocked_unverified_email",
+        entityType: "user",
+        entityId: user.id,
+        ipAddress: context.ipAddress,
+        metadata: { identifierType: norm.type },
+      },
+      executor
+    );
+    throw new AuthDomainError(403, "EMAIL_NOT_VERIFIED", EMAIL_NOT_VERIFIED_MESSAGE);
   }
 
   const nowDate = new Date();

@@ -194,7 +194,7 @@ test("3. Cryptographic Token Service — CSPRNG uniqueness, SHA-256 stability & 
   const nowMs = 1_700_000_000_000;
   const emailVer = generateVerificationToken(undefined, nowMs);
   assert.equal(hashToken(emailVer.rawToken), emailVer.tokenHash);
-  assert.equal(emailVer.expiresAt.getTime(), nowMs + 24 * 60 * 60 * 1000);
+  assert.equal(emailVer.expiresAt.getTime(), nowMs + 30 * 60 * 1000);
 
   const resetTok = generatePasswordResetToken(undefined, nowMs);
   assert.equal(hashToken(resetTok.rawToken), resetTok.tokenHash);
@@ -259,6 +259,7 @@ test("5. Session Management & Invalidation Rules (PostgreSQL rolled-back transac
             email: "test.customer@example.com",
             phoneNumber: "+254700000001",
             passwordHash: pwHash,
+            emailVerifiedAt: new Date(),
             role: "CUSTOMER",
             status: "ACTIVE",
           },
@@ -267,6 +268,7 @@ test("5. Session Management & Invalidation Rules (PostgreSQL rolled-back transac
             lastName: "Staff",
             email: "test.staff@example.com",
             passwordHash: pwHash,
+            emailVerifiedAt: new Date(),
             role: "STAFF",
             status: "ACTIVE",
           },
@@ -275,6 +277,7 @@ test("5. Session Management & Invalidation Rules (PostgreSQL rolled-back transac
             lastName: "Admin",
             email: "test.admin@example.com",
             passwordHash: pwHash,
+            emailVerifiedAt: new Date(),
             role: "ADMIN",
             status: "ACTIVE",
           },
@@ -283,6 +286,7 @@ test("5. Session Management & Invalidation Rules (PostgreSQL rolled-back transac
             lastName: "SuperAdmin",
             email: "test.superadmin@example.com",
             passwordHash: pwHash,
+            emailVerifiedAt: new Date(),
             role: "SUPER_ADMIN",
             status: "ACTIVE",
           },
@@ -291,6 +295,7 @@ test("5. Session Management & Invalidation Rules (PostgreSQL rolled-back transac
             lastName: "Disabled",
             email: "test.disabled@example.com",
             passwordHash: pwHash,
+            emailVerifiedAt: new Date(),
             role: "CUSTOMER",
             status: "DISABLED",
           },
@@ -452,6 +457,38 @@ test("5. Session Management & Invalidation Rules (PostgreSQL rolled-back transac
     );
     assert.equal(revokedAllCount, 2); // afterPwChange + s3
     assert.equal((await validateSession(s3.rawToken, {}, tx)).valid, false);
+
+    // An account with an email address must be verified before its sessions are accepted.
+    const [unverifiedUser] = await tx
+      .insert(users)
+      .values({
+        firstName: "Test",
+        lastName: "Unverified",
+        email: "test.unverified@example.com",
+        passwordHash: pwHash,
+        role: "CUSTOMER",
+        status: "ACTIVE",
+      })
+      .returning();
+    const unverifiedSess = await createSession(
+      { userId: unverifiedUser.id },
+      tx
+    );
+    const unverifiedCheck = await validateSession(
+      unverifiedSess.rawToken,
+      {},
+      tx
+    );
+    assert.equal(unverifiedCheck.valid, false);
+    if (!unverifiedCheck.valid) {
+      assert.equal(unverifiedCheck.reason, "EMAIL_NOT_VERIFIED");
+    }
+    // The rejected session is revoked, not just refused once.
+    const [unverifiedRow] = await tx
+      .select()
+      .from(sessions)
+      .where(eq(sessions.id, unverifiedSess.session.id));
+    assert.ok(unverifiedRow.revokedAt);
 
     const s4 = await createSession({ userId: customerUser.id }, tx);
     await invalidateSessionsOnPasswordReset(customerUser.id, "127.0.0.1", tx);
@@ -745,6 +782,7 @@ test("8. Express HTTP Integration — GET /api/v1/auth/csrf, CSRF middleware & a
             lastName: "Customer",
             email: "http.customer@example.com",
             passwordHash: pwHash,
+            emailVerifiedAt: new Date(),
             role: "CUSTOMER",
             status: "ACTIVE",
           },
@@ -753,6 +791,7 @@ test("8. Express HTTP Integration — GET /api/v1/auth/csrf, CSRF middleware & a
             lastName: "Admin",
             email: "http.admin@example.com",
             passwordHash: pwHash,
+            emailVerifiedAt: new Date(),
             role: "ADMIN",
             status: "ACTIVE",
           },

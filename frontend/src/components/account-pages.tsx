@@ -125,7 +125,7 @@ function ActiveSession({ wifi }: { wifi: WifiSession }) {
   const remaining = useCountdown(wifi.expiresAt);
   return (
     <div className="portal-active">
-      <p className="portal-state"><Wifi size={18} aria-hidden="true" /> Connected · {wifi.packageNameSnapshot}</p>
+      <p className="portal-state"><Wifi size={18} aria-hidden="true" /> Pass active · {wifi.packageNameSnapshot}</p>
       <p className="portal-timer" aria-live="off">{remaining ?? "--:--:--"}</p>
       <p className="dash-lead">Time remaining{wifi.expiresAt ? `, until ${new Date(wifi.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}.</p>
     </div>

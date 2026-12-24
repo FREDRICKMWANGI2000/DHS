@@ -3,6 +3,8 @@ export * from "./users";
 export * from "./sessions";
 export * from "./audit";
 export * from "./wifi";
+export * from "./gateway";
+export * from "./guest";
 export * from "./services";
 export * from "./orders";
 export * from "./payments";
@@ -22,6 +24,8 @@ import {
 } from "./sessions";
 import { auditLogs } from "./audit";
 import { wifiPackages, wifiSessions, customerDevices } from "./wifi";
+import { wifiGatewayAttempts } from "./gateway";
+import { guestCheckouts } from "./guest";
 import { serviceCatalog } from "./services";
 import {
   serviceOrders,
@@ -66,6 +70,9 @@ export type NewWifiPackage = typeof wifiPackages.$inferInsert;
 export type WifiSession = typeof wifiSessions.$inferSelect;
 export type NewWifiSession = typeof wifiSessions.$inferInsert;
 
+export type WifiGatewayAttempt = typeof wifiGatewayAttempts.$inferSelect;
+export type NewWifiGatewayAttempt = typeof wifiGatewayAttempts.$inferInsert;
+
 export type CustomerDevice = typeof customerDevices.$inferSelect;
 export type NewCustomerDevice = typeof customerDevices.$inferInsert;
 
@@ -103,3 +110,6 @@ export type NewBusinessSetting = typeof businessSettings.$inferInsert;
 
 export type Receipt = typeof receipts.$inferSelect;
 export type NewReceipt = typeof receipts.$inferInsert;
+
+export type GuestCheckout = typeof guestCheckouts.$inferSelect;
+export type NewGuestCheckout = typeof guestCheckouts.$inferInsert;
