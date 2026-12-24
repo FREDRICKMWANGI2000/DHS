@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Local Claude Code project rules and safety hooks (kept off the public repo)
+CLAUDE.md
+.claude/

@@ -1,5 +1,6 @@
 import { env } from "../../config/env";
 import {
+  SendPasswordChangedEmailParams,
   SendPasswordResetEmailParams,
   SendVerificationEmailParams,
 } from "./email.types";
@@ -47,140 +48,150 @@ export function buildPasswordResetUrl(
   return `${base}/reset-password#token=${encodeURIComponent(rawToken)}`;
 }
 
+// Brand tokens (mirrors the website): charcoal ink, DSH orange, porcelain background.
+const BRAND = {
+  charcoal: "#1d1d1f",
+  orange: "#ff6115",
+  porcelain: "#fffcf4",
+  muted: "#5f6368",
+  line: "#ece6da",
+} as const;
+
+interface LayoutParams {
+  subject: string;
+  preheader: string;
+  heading: string;
+  /** Paragraphs of plain text; escaped before rendering. */
+  intro: string[];
+  action?: { label: string; url: string };
+  /** Small print under the button, e.g. expiry and single-use notes. */
+  details: string[];
+  securityNotice: string;
+}
+
+function minutesLabel(minutes: number): string {
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return `${hours} ${hours === 1 ? "hour" : "hours"}`;
+  }
+  return `${minutes} minutes`;
+}
+
 /**
- * Renders the Digital Services Hub email verification message (HTML and plain text).
- * Never includes passwords or secrets other than the provided fragment verification URL.
+ * Shared table-based layout (works in Gmail, Outlook and Apple Mail): inline styles only, system fonts,
+ * a bulletproof button and the raw link as a fallback for clients that block buttons.
+ */
+function renderLayout(params: LayoutParams): string {
+  const p = (text: string, style: string) => `<p style="margin:0 0 16px 0;${style}">${escapeHtml(text)}</p>`;
+  const action = params.action
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 24px 0;"><tr><td style="border-radius:10px;background:${BRAND.orange};">
+        <a href="${escapeHtml(params.action.url)}" style="display:inline-block;padding:14px 26px;font-size:15px;font-weight:600;color:${BRAND.charcoal};text-decoration:none;border-radius:10px;">${escapeHtml(params.action.label)}</a>
+      </td></tr></table>
+      <p style="margin:0 0 6px 0;font-size:13px;color:${BRAND.muted};">If the button doesn’t work, copy this link into your browser:</p>
+      <p style="margin:0 0 24px 0;font-size:13px;word-break:break-all;"><a href="${escapeHtml(params.action.url)}" style="color:#c2410c;">${escapeHtml(params.action.url)}</a></p>`
+    : "";
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>${escapeHtml(params.subject)}</title></head>
+<body style="margin:0;padding:0;background:${BRAND.porcelain};">
+  <span style="display:none;max-height:0;overflow:hidden;opacity:0;">${escapeHtml(params.preheader)}</span>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${BRAND.porcelain};">
+    <tr><td align="center" style="padding:32px 16px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:${BRAND.charcoal};">
+        <tr><td style="padding:0 0 20px 0;font-size:15px;font-weight:700;letter-spacing:.16em;">DSH<span style="color:${BRAND.orange};">.</span>
+          <span style="display:block;margin-top:2px;font-size:10px;font-weight:600;letter-spacing:.14em;color:${BRAND.muted};">DIGITAL SERVICES HUB</span></td></tr>
+        <tr><td style="padding:32px;background:#ffffff;border:1px solid ${BRAND.line};border-top:4px solid ${BRAND.orange};border-radius:12px;">
+          <h1 style="margin:0 0 18px 0;font-size:22px;line-height:1.3;font-weight:700;">${escapeHtml(params.heading)}</h1>
+          ${params.intro.map((t) => p(t, "font-size:15px;line-height:1.65;")).join("\n          ")}
+          ${action}
+          ${params.details.map((t) => p(t, `font-size:14px;line-height:1.6;color:${BRAND.muted};`)).join("\n          ")}
+          <p style="margin:8px 0 0 0;padding-top:16px;border-top:1px solid ${BRAND.line};font-size:13px;line-height:1.6;color:${BRAND.muted};">${escapeHtml(params.securityNotice)}</p>
+        </td></tr>
+        <tr><td style="padding:18px 4px 0 4px;font-size:12px;line-height:1.6;color:${BRAND.muted};">This is an automated security email from Digital Services Hub. Please don’t reply to it.</td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
+
+function renderText(params: LayoutParams): string {
+  return [
+    "Digital Services Hub (DSH)",
+    "",
+    params.heading,
+    "",
+    ...params.intro.flatMap((t) => [t, ""]),
+    ...(params.action ? [`${params.action.label}:`, params.action.url, ""] : []),
+    ...params.details.flatMap((t) => [t, ""]),
+    params.securityNotice,
+  ].join("\n");
+}
+
+function render(params: LayoutParams): RenderedEmailMessage {
+  return { subject: params.subject, html: renderLayout(params), text: renderText(params) };
+}
+
+/**
+ * Account verification email. Contains only the fragment verification link (never a password).
  */
 export function renderVerificationEmailTemplate(
   params: SendVerificationEmailParams
 ): RenderedEmailMessage {
-  const safeName = escapeHtml(params.firstName.trim() || "Customer");
-  const safeUrl = escapeHtml(params.verificationUrl);
-  const hours = params.expiresInHours;
-
-  const subject = "Verify your email address — Digital Services Hub";
-
-  const text = [
-    "Digital Services Hub",
-    "====================",
-    "",
-    `Hello ${params.firstName.trim() || "Customer"},`,
-    "",
-    "Please verify your email address for your Digital Services Hub account by opening the secure link below:",
-    "",
-    params.verificationUrl,
-    "",
-    `This verification link will expire in ${hours} hours and can only be used once.`,
-    "",
-    "If you did not create a Digital Services Hub account or did not request this verification email, you can safely ignore this message.",
-  ].join("\n");
-
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(subject)}</title>
-</head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #0f172a; line-height: 1.6; max-width: 600px; margin: 0 auto; padding: 24px;">
-  <div style="border: 1px solid #e2e8f0; border-radius: 8px; padding: 24px; background-color: #ffffff;">
-    <p style="margin: 0 0 8px 0; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #0284c7;">
-      Digital Services Hub
-    </p>
-    <h1 style="margin: 0 0 16px 0; font-size: 20px; color: #0f172a;">
-      Verify your email address
-    </h1>
-    <p style="margin: 0 0 16px 0;">
-      Hello ${safeName},
-    </p>
-    <p style="margin: 0 0 20px 0;">
-      We received a request to verify the email address associated with your <strong>Digital Services Hub</strong> account. Click the button below to confirm your email address:
-    </p>
-    <p style="margin: 0 0 20px 0;">
-      <a href="${safeUrl}" style="display: inline-block; background-color: #0284c7; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 20px; border-radius: 6px;">
-        Verify Email Address
-      </a>
-    </p>
-    <p style="margin: 0 0 16px 0; font-size: 14px; color: #475569;">
-      This verification link will expire in <strong>${hours} hours</strong> and can only be used once.
-    </p>
-    <p style="margin: 0; font-size: 13px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 16px;">
-      If you did not request this email verification, please ignore this email. Your account will remain unchanged.
-    </p>
-  </div>
-</body>
-</html>`;
-
-  return { subject, html, text };
+  const expiry = minutesLabel(params.expiresInMinutes);
+  return render({
+    subject: "Verify your email address — Digital Services Hub",
+    preheader: `Confirm your email to finish creating your DSH account. The link expires in ${expiry}.`,
+    heading: "Confirm your email address",
+    intro: [
+      `Hi ${params.firstName},`,
+      "Thanks for creating a Digital Services Hub account. Please confirm this is your email address so you can sign in.",
+    ],
+    action: { label: "Verify my email", url: params.verificationUrl },
+    details: [`This link expires in ${expiry} and can only be used once. If it has expired, you can request a new one from the sign-in page.`],
+    securityNotice: "If you didn’t create a DSH account, you can ignore this email. No account will be activated without this confirmation.",
+  });
 }
 
 /**
- * Renders the Digital Services Hub password reset email (HTML and plain text):
- * - Identifies Digital Services Hub.
- * - Clearly explains the password-reset request.
- * - Includes the secure fragment reset link.
- * - Explains token expiry (e.g. 30 minutes).
- * - Advises ignoring the email when the request was not made by the recipient.
- * - Never includes old or new passwords.
+ * Password reset email. Contains only the fragment reset link; never old or new passwords.
  */
 export function renderPasswordResetEmailTemplate(
   params: SendPasswordResetEmailParams
 ): RenderedEmailMessage {
-  const safeName = escapeHtml(params.firstName.trim() || "Customer");
-  const safeUrl = escapeHtml(params.resetUrl);
-  const minutes = params.expiresInMinutes;
+  const expiry = minutesLabel(params.expiresInMinutes);
+  return render({
+    subject: "Reset your password — Digital Services Hub",
+    preheader: `Use this link to choose a new DSH password. It expires in ${expiry}.`,
+    heading: "Reset your password",
+    intro: [
+      `Hi ${params.firstName},`,
+      "We received a request to reset the password for your Digital Services Hub account. Choose a new password using the button below.",
+    ],
+    action: { label: "Choose a new password", url: params.resetUrl },
+    details: [
+      `This link expires in ${expiry} and can only be used once.`,
+      "Resetting your password signs you out on all your devices.",
+    ],
+    securityNotice: "If you didn’t ask to reset your password, ignore this email. Your password won’t change unless you use this link.",
+  });
+}
 
-  const subject = "Password reset request — Digital Services Hub";
-
-  const text = [
-    "Digital Services Hub",
-    "====================",
-    "",
-    `Hello ${params.firstName.trim() || "Customer"},`,
-    "",
-    "We received a request to reset the password for your Digital Services Hub account.",
-    "Use the secure link below to choose a new password:",
-    "",
-    params.resetUrl,
-    "",
-    `This password reset link will expire in ${minutes} minutes and can only be used once.`,
-    "",
-    "If you did not request a password reset, please ignore this email. Your current password and account remain secure.",
-  ].join("\n");
-
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(subject)}</title>
-</head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #0f172a; line-height: 1.6; max-width: 600px; margin: 0 auto; padding: 24px;">
-  <div style="border: 1px solid #e2e8f0; border-radius: 8px; padding: 24px; background-color: #ffffff;">
-    <p style="margin: 0 0 8px 0; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #0284c7;">
-      Digital Services Hub
-    </p>
-    <h1 style="margin: 0 0 16px 0; font-size: 20px; color: #0f172a;">
-      Reset your password
-    </h1>
-    <p style="margin: 0 0 16px 0;">
-      Hello ${safeName},
-    </p>
-    <p style="margin: 0 0 20px 0;">
-      We received a password-reset request for your <strong>Digital Services Hub</strong> account. Click the button below to set a new password:
-    </p>
-    <p style="margin: 0 0 20px 0;">
-      <a href="${safeUrl}" style="display: inline-block; background-color: #0284c7; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 20px; border-radius: 6px;">
-        Reset Password
-      </a>
-    </p>
-    <p style="margin: 0 0 16px 0; font-size: 14px; color: #475569;">
-      This password reset link will expire in <strong>${minutes} minutes</strong> and can only be used once.
-    </p>
-    <p style="margin: 0; font-size: 13px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 16px;">
-      If you did not make this password-reset request, please ignore this email. No changes have been made to your account.
-    </p>
-  </div>
-</body>
-</html>`;
-
-  return { subject, html, text };
+/**
+ * Security notification sent after a password has been changed through the reset flow.
+ */
+export function renderPasswordChangedEmailTemplate(
+  params: SendPasswordChangedEmailParams
+): RenderedEmailMessage {
+  return render({
+    subject: "Your password was changed — Digital Services Hub",
+    preheader: "Your DSH password was just changed and other devices were signed out.",
+    heading: "Your password was changed",
+    intro: [
+      `Hi ${params.firstName},`,
+      "The password for your Digital Services Hub account was just changed. For your security, you’ve been signed out on all your devices.",
+    ],
+    details: [],
+    securityNotice: "If you didn’t make this change, reset your password straight away from the sign-in page and contact DSH on WhatsApp.",
+  });
 }

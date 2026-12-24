@@ -16,7 +16,7 @@ export interface SendVerificationEmailParams {
   toEmail: string;
   firstName: string;
   verificationUrl: string;
-  expiresInHours: number;
+  expiresInMinutes: number;
 }
 
 export interface SendPasswordResetEmailParams {
@@ -24,6 +24,11 @@ export interface SendPasswordResetEmailParams {
   firstName: string;
   resetUrl: string;
   expiresInMinutes: number;
+}
+
+export interface SendPasswordChangedEmailParams {
+  toEmail: string;
+  firstName: string;
 }
 
 /**
@@ -38,5 +43,8 @@ export interface EmailDeliveryProvider {
   ): Promise<EmailDeliveryResult>;
   sendPasswordResetEmail(
     params: SendPasswordResetEmailParams
+  ): Promise<EmailDeliveryResult>;
+  sendPasswordChangedEmail(
+    params: SendPasswordChangedEmailParams
   ): Promise<EmailDeliveryResult>;
 }

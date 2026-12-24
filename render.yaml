@@ -1,11 +1,5 @@
-# Render Blueprint for the DSH API and its PostgreSQL database.
-# The website is deployed separately on Vercel (see docs/DEPLOYMENT.md).
-databases:
-  - name: dsh-db
-    plan: free
-    databaseName: dsh_db
-    user: dsh_user
-
+# Render Blueprint for the DSH API. The database is a Neon PostgreSQL project and the website is deployed
+# separately on Vercel (see docs/DEPLOYMENT.md).
 services:
   - type: web
     name: dsh-api
@@ -23,10 +17,9 @@ services:
         value: production
       - key: NODE_VERSION
         value: "22"
+      # Neon connection string (the direct one, not "-pooler"), ending in ?sslmode=require.
       - key: DATABASE_URL
-        fromDatabase:
-          name: dsh-db
-          property: connectionString
+        sync: false
       - key: SESSION_SECRET
         generateValue: true
       # Vercel (rewrite proxy) -> Render load balancer -> API.
@@ -36,5 +29,27 @@ services:
       # first Vercel deploy; logins are rejected until it matches.
       - key: FRONTEND_URL
         sync: false
-      - key: GATEWAY_SIMULATED
-        value: "true"
+      # Email (required: sign-up verification and password resets).
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      # Wi-Fi access stays simulated in the cloud: the hosted API cannot reach the lab MikroTik CHR.
+      - key: GATEWAY_MODE
+        value: simulated
+      - key: ROUTEROS_ENABLED
+        value: "false"
+      # M-Pesa Daraja SANDBOX only (production payments are refused by the code).
+      - key: MPESA_ENVIRONMENT
+        value: sandbox
+      - key: MPESA_CONSUMER_KEY
+        sync: false
+      - key: MPESA_CONSUMER_SECRET
+        sync: false
+      - key: MPESA_SHORTCODE
+        sync: false
+      - key: MPESA_PASSKEY
+        sync: false
+      # https://<your dsh-api address>/api/v1/payments/mpesa/callback
+      - key: MPESA_CALLBACK_URL
+        sync: false

@@ -1,24 +1,42 @@
-# Deploying DSH: Vercel (website) + Render (API and database)
+# Deploying DSH: Vercel (website) + Render (API) + Neon (database)
 
-This setup needs no custom domain. The website runs on Vercel at `https://<project>.vercel.app`; the API and
-PostgreSQL run on Render. The browser never calls Render directly: the website forwards `/api/v1/*` to the
+This setup needs no custom domain. The website runs on Vercel at `https://<project>.vercel.app`, the API runs on
+Render, and PostgreSQL runs on Neon. The browser never calls Render directly: the website forwards `/api/v1/*` to the
 API (a Next.js rewrite), so the `SameSite=Lax` session cookie belongs to the Vercel address and sign-in works.
 
 ```
-browser ──> https://<project>.vercel.app ──(/api/v1/* rewrite)──> https://dsh-api.onrender.com ──> Render Postgres
+browser ──> https://<project>.vercel.app ──(/api/v1/* rewrite)──> https://dsh-api.onrender.com ──> Neon Postgres
 ```
 
-You need free accounts on [Render](https://render.com) and [Vercel](https://vercel.com), both signed in with
-the GitHub account that owns the `DHS` repository. Total time: about 20 minutes.
+You need free accounts on [Neon](https://neon.tech), [Render](https://render.com) and [Vercel](https://vercel.com).
+Sign in to Render and Vercel with the GitHub account that owns the `DHS` repository. Total time: about 30 minutes.
 
-## 1. Create the API and database on Render
+## 0. Create the database on Neon
+
+1. In Neon, create a project (for example `dsh`, PostgreSQL 17 or newer, the region closest to your Render
+   region). Neon creates a database (rename it `dsh_db` if you like) and a role.
+2. Open **Connect**, turn **Connection pooling off** and copy the connection string. It looks like
+   `postgresql://<role>:<password>@ep-….neon.tech/<db>?sslmode=require`. Use this *direct* string, not the
+   `-pooler` one: migrations and the API's row locks work best on a direct connection.
+3. Keep it in your password manager. It goes into Render as `DATABASE_URL` in step 1 and is never committed.
+   The API applies all migrations (`backend/drizzle`) and the catalogue seed itself on first start.
+
+## 1. Create the API on Render
 
 1. In Render, choose **New → Blueprint** and select the `DHS` repository. Pick the branch you want to deploy
    (merge `feat/redesign-auth-receipts` into `main` first if you want to deploy `main`).
-2. Render reads [`render.yaml`](../render.yaml) and proposes two resources: `dsh-db` (PostgreSQL) and
-   `dsh-api` (the API).
-3. It asks for one value, **`FRONTEND_URL`**. You don't know the Vercel address yet: enter
-   `https://example.invalid` for now. You will replace it in step 3.
+2. Render reads [`render.yaml`](../render.yaml) and proposes one resource: `dsh-api` (the API).
+3. It asks for the values marked `sync: false`:
+
+   | Name | Value |
+   |---|---|
+   | `DATABASE_URL` | the Neon connection string from step 0 |
+   | `FRONTEND_URL` | `https://example.invalid` for now; you replace it in step 3 |
+   | `RESEND_API_KEY`, `EMAIL_FROM` | your Resend key and a sender on a domain verified in Resend (see "Email" below) |
+   | `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_SHORTCODE`, `MPESA_PASSKEY` | your Daraja **sandbox** app values (see `docs/MPESA_SANDBOX.md`) |
+   | `MPESA_CALLBACK_URL` | `https://example.invalid/api/v1/payments/mpesa/callback` for now; you replace it in step 5 |
+
+   Paste secrets only into Render's form, never into the repository or a chat.
 4. Click **Apply**. The first deploy takes a few minutes. On every start the API applies any missing
    database migrations and the service/Wi-Fi catalogue; neither step deletes or overwrites data.
 5. When it's live, copy the API address shown on the `dsh-api` page, e.g. `https://dsh-api.onrender.com`,
@@ -43,8 +61,9 @@ the GitHub account that owns the `DHS` repository. Total time: about 20 minutes.
 
 1. Back in Render, open `dsh-api` → **Environment**, set `FRONTEND_URL` to the exact Vercel production address
    from step 2 (for example `https://dsh.vercel.app`, no trailing slash) and save. Render redeploys the API.
-2. Open the Vercel address, create an account, sign out and sign in again. If sign-in fails with
-   "Request origin is not permitted", `FRONTEND_URL` doesn't exactly match the address in your browser.
+2. Open the Vercel address, create an account, open the verification link from the email, then sign in.
+   This needs email to be set up (see "Email" below). If sign-in fails with "Request origin is not
+   permitted", `FRONTEND_URL` doesn't exactly match the address in your browser.
 
 Only the production address can sign in. Vercel's per-commit preview addresses are rejected by the API's origin
 check, by design.
@@ -53,18 +72,31 @@ check, by design.
 
 Render's free plan has no server shell, so run the bootstrap from your own computer against the hosted database:
 
-1. In Render, open `dsh-db` → **Connect** and copy the **External Database URL**.
+1. Copy the Neon connection string from step 0.
 2. In the project folder run (the script asks for the password with hidden input; never put it on the command line):
 
    ```bash
-   DATABASE_URL='<External Database URL>?sslmode=require' npm run auth:bootstrap-super-admin --workspace=@dsh/backend
+   DATABASE_URL='<Neon connection string>' npm run auth:bootstrap-super-admin --workspace=@dsh/backend
    ```
 
-## 5. After deploying: check client IPs
+   Start the command with a space if your shell keeps history, so the connection string isn't saved.
+
+## 5. Point M-Pesa callbacks at the API
+
+In Render, set `MPESA_CALLBACK_URL` to `https://<your dsh-api address>/api/v1/payments/mpesa/callback` (for
+example `https://dsh-api.onrender.com/api/v1/payments/mpesa/callback`) and save. Safaricom's sandbox then calls
+the hosted API directly; no tunnel is needed. If a callback is missed while the free API is asleep, the
+reconciler confirms the payment with an STK Query once it wakes.
+
+**Wi-Fi access is simulated in the cloud.** The hosted API can't reach the lab MikroTik, so a paid pass stays
+*waiting for device verification* (the simulated hotspot device list is refused in production by design). The
+real hotspot only works with the backend running next to the router.
+
+## 6. After deploying: check client IPs
 
 `TRUST_PROXY_HOPS=2` tells the API that two proxies (Vercel, then Render's load balancer) sit in front of it, so
 rate limits apply per visitor rather than to everyone at once. This can only be confirmed on the live system:
-sign in once, then in `dsh-db` look at the newest rows of `audit_logs`. The `ip_address` should be your own
+sign in once, then in Neon's SQL editor look at the newest rows of `audit_logs`. The `ip_address` should be your own
 public IP. If every row shows the same address that isn't yours, change `TRUST_PROXY_HOPS` and redeploy.
 
 Requests sent straight to the `onrender.com` address (skipping Vercel) can supply their own `X-Forwarded-For`,
@@ -75,11 +107,16 @@ which weakens the per-IP rate limit for those requests. Per-account limits still
 
 - **The API sleeps after 15 minutes without traffic.** The next visitor waits up to about a minute while it wakes.
   A paid Render instance avoids this.
-- **Render's free PostgreSQL database expires 30 days after creation** and is then deleted unless you upgrade it.
-  Upgrade `dsh-db` to a paid plan before then, or move the data to another PostgreSQL host, before relying on it.
-- **Email isn't configured** (`RESEND_API_KEY` is unset), so verification and password-reset emails are not
-  sent. Add `RESEND_API_KEY` and `EMAIL_FROM` on `dsh-api` once you have a Resend account and a sending domain.
-- **SMS and M-Pesa are not integrated yet.** The site already says so to customers.
+- **Neon's free plan** suspends the database after a few minutes without queries and wakes it on the next one
+  (a short delay), and it has storage and compute-hour limits. It does not expire. Check Neon's current limits
+  before relying on it for real customers.
+- **Email must be configured before customers can sign up.** New accounts have to open an emailed link
+  before they can sign in, and password resets are emailed too. On `dsh-api` add `RESEND_API_KEY` and
+  `EMAIL_FROM` (a sender on a domain you have verified in Resend). Until then no emails are sent and new
+  accounts can't sign in. Resend's `onboarding@resend.dev` test sender only delivers to your own Resend
+  account address, so it is only useful for trying the flow yourself.
+- **M-Pesa runs in sandbox mode only** (no real money); production payments are refused by the code. SMS is
+  not integrated yet.
 
 ## Updating the live site
 

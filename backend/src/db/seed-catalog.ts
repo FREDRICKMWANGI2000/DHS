@@ -1,4 +1,4 @@
-import { inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { NodePgDatabase } from "drizzle-orm/node-postgres";
 import * as schema from "./schema";
 import {
@@ -24,12 +24,14 @@ export const DEFAULT_WIFI_PACKAGES: ReadonlyArray<
       | "durationMinutes"
       | "isActive"
       | "displayOrder"
+      | "gatewayProfileName"
     >
   >
 > = [
   {
     name: "Quick Connect",
     slug: "quick-connect",
+    gatewayProfileName: "dsh-quick-connect",
     description:
       "1-hour high-speed Wi-Fi access for quick browsing, messaging, and email.",
     price: "20.00",
@@ -41,6 +43,7 @@ export const DEFAULT_WIFI_PACKAGES: ReadonlyArray<
   {
     name: "Standard",
     slug: "standard",
+    gatewayProfileName: "dsh-standard",
     description:
       "2-hour high-speed Wi-Fi access ideal for study sessions, streaming, and remote tasks.",
     price: "30.00",
@@ -52,6 +55,7 @@ export const DEFAULT_WIFI_PACKAGES: ReadonlyArray<
   {
     name: "Extended",
     slug: "extended",
+    gatewayProfileName: "dsh-extended",
     description:
       "4-hour high-speed Wi-Fi access for extended work, classes, and large downloads.",
     price: "50.00",
@@ -63,6 +67,7 @@ export const DEFAULT_WIFI_PACKAGES: ReadonlyArray<
   {
     name: "Day Pass",
     slug: "day-pass",
+    gatewayProfileName: "dsh-day-pass",
     description:
       "8-hour full workday Wi-Fi access with reliable uninterrupted connectivity.",
     price: "80.00",
@@ -74,6 +79,7 @@ export const DEFAULT_WIFI_PACKAGES: ReadonlyArray<
   {
     name: "Full Day",
     slug: "full-day",
+    gatewayProfileName: "dsh-full-day",
     description:
       "24-hour continuous high-speed Wi-Fi access for all-day and overnight connectivity.",
     price: "100.00",
@@ -377,6 +383,21 @@ export async function runCatalogSeed(
     .returning({ slug: wifiPackages.slug });
 
   const insertedWifiSlugs = new Set(insertedWifiRows.map((r) => r.slug));
+
+  // Packages created before gateway profiles existed get the default profile name, but only while
+  // the column is still empty, so a profile an administrator has set is never overwritten.
+  // Speed limits are left unset (NULL): they are a business decision for an administrator.
+  for (const def of DEFAULT_WIFI_PACKAGES) {
+    await executor
+      .update(wifiPackages)
+      .set({ gatewayProfileName: def.gatewayProfileName })
+      .where(
+        and(
+          eq(wifiPackages.slug, def.slug),
+          isNull(wifiPackages.gatewayProfileName)
+        )
+      );
+  }
 
   // Query all expected Wi-Fi packages after insertion attempt
   const wifiSlugs = DEFAULT_WIFI_PACKAGES.map((p) => p.slug);

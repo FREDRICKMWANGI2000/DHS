@@ -32,8 +32,12 @@ import {
   verifyEmailToken,
   verifyPhoneOtp,
 } from "../src/services/auth/verification.service";
+import { hashPassword } from "../src/services/auth/password.service";
 import { resetPasswordWithToken } from "../src/services/auth/password-recovery.service";
-import { toSafeAuthenticatedUser } from "../src/services/auth/session.service";
+import {
+  createSession,
+  toSafeAuthenticatedUser,
+} from "../src/services/auth/session.service";
 import {
   extractTokenFromFragmentUrl,
   MockEmailDeliveryProvider,
@@ -102,7 +106,9 @@ async function fetchCsrfTokenAndCookie(
 
 test("1. Email Delivery Architecture & Resend Provider Configuration Validation", async () => {
   // 1.1 Placeholder or missing RESEND_API_KEY is detected as unconfigured without leaking secrets
-  assert.equal(isResendConfigured(undefined, "noreply@dsh.co.ke"), false);
+  // "" rather than undefined: an undefined argument falls back to process.env.RESEND_API_KEY,
+  // which makes this check depend on whether the developer has a real key in .env.local.
+  assert.equal(isResendConfigured("", "noreply@dsh.co.ke"), false);
   assert.equal(
     isResendConfigured(PLACEHOLDER_RESEND_API_KEY, "noreply@dsh.co.ke"),
     false
@@ -148,7 +154,7 @@ test("1. Email Delivery Architecture & Resend Provider Configuration Validation"
     toEmail: "user@example.com",
     firstName: "Amina",
     verificationUrl: "http://localhost:3000/verify-email#token=test_token",
-    expiresInHours: 24,
+    expiresInMinutes: 30,
   });
   assert.equal(unconfResult.delivered, false);
   assert.equal(unconfResult.errorCode, "EMAIL_PROVIDER_NOT_CONFIGURED");
@@ -192,7 +198,7 @@ test("1. Email Delivery Architecture & Resend Provider Configuration Validation"
     toEmail: "amina@example.com",
     firstName: "Amina",
     verificationUrl: "http://localhost:3000/verify-email#token=verify_tok_abc",
-    expiresInHours: 24,
+    expiresInMinutes: 30,
   });
   assert.equal(sendFail.delivered, false);
   assert.equal(sendFail.errorCode, "EMAIL_PROVIDER_REJECTED");
@@ -214,6 +220,7 @@ test("2. Email Verification & Resend Protection (POST /api/v1/auth/resend-verifi
       verifyEmailIpMax: 50,
       resendVerificationIpMax: 50,
       resendVerificationUserMax: 20,
+      publicResendVerificationEmailMax: 5,
       verificationCooldownMs: 60_000,
     });
 
@@ -225,16 +232,32 @@ test("2. Email Verification & Resend Protection (POST /api/v1/auth/resend-verifi
     const baseUrl = `http://127.0.0.1:${port}`;
 
     try {
-      // Register Customer A
+      // Anonymous CSRF context: an unverified person has no session, so every call here is anonymous.
       const anonCsrf = await fetchCsrfTokenAndCookie(baseUrl);
+      const anonHeaders = {
+        "Content-Type": "application/json",
+        Origin: env.frontendUrl,
+        Cookie: `${CSRF_CONTEXT_COOKIE_NAME}=${anonCsrf.csrfCtxCookie}`,
+        "X-CSRF-Token": anonCsrf.csrfToken,
+      };
+      const publicResend = (email: string) =>
+        fetch(`${baseUrl}/api/v1/auth/verification/resend`, {
+          method: "POST",
+          headers: anonHeaders,
+          body: JSON.stringify({ email }),
+        });
+      // Moves the user's tokens 61 s into the past so the 60 s resend cooldown has passed.
+      const passCooldown = async (userId: string) => {
+        await tx
+          .update(verificationTokens)
+          .set({ createdAt: new Date(Date.now() - 61_000) })
+          .where(eq(verificationTokens.userId, userId));
+      };
+
+      // 2.1 Registration sends the first verification email straight away and creates no session.
       const regRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Origin: env.frontendUrl,
-          Cookie: `${CSRF_CONTEXT_COOKIE_NAME}=${anonCsrf.csrfCtxCookie}`,
-          "X-CSRF-Token": anonCsrf.csrfToken,
-        },
+        headers: anonHeaders,
         body: JSON.stringify({
           firstName: "Amina",
           lastName: "Mwangi",
@@ -244,56 +267,49 @@ test("2. Email Verification & Resend Protection (POST /api/v1/auth/resend-verifi
         }),
       });
       assert.equal(regRes.status, 201);
-      const aminaSessionCookie = extractCookieValue(
-        regRes.headers.getSetCookie(),
-        SESSION_COOKIE_NAME
-      )!;
+      assert.equal(
+        extractCookieValue(regRes.headers.getSetCookie(), SESSION_COOKIE_NAME),
+        null
+      );
       const regJson = (await regRes.json()) as {
-        data: { user: { id: string; emailVerifiedAt: string | null } };
+        data: {
+          user: { id: string; emailVerifiedAt: string | null };
+          verificationRequired: boolean;
+        };
       };
       const aminaId = regJson.data.user.id;
       assert.equal(regJson.data.user.emailVerifiedAt, null);
+      assert.equal(regJson.data.verificationRequired, true);
+      assert.equal(mockEmailProvider.sentVerificationEmails.length, 1);
+      const registrationToken = extractTokenFromFragmentUrl(
+        mockEmailProvider.sentVerificationEmails[0].verificationUrl
+      )!;
+      assert.ok(registrationToken);
 
-      const aminaCsrf = await fetchCsrfTokenAndCookie(
-        baseUrl,
-        aminaSessionCookie
+      // 2.2 Public resend never reveals whether an account exists: unknown, malformed-case and
+      // in-cooldown addresses all get the same 200 body, and nothing is sent for the unknown one.
+      const unknownRes = await publicResend("nobody.here@example.com");
+      assert.equal(unknownRes.status, 200);
+      const unknownBody = (await unknownRes.json()) as { data: { message: string } };
+      const inCooldownRes = await publicResend("  AMINA.VERIFY@example.com ");
+      assert.equal(inCooldownRes.status, 200);
+      const inCooldownBody = (await inCooldownRes.json()) as { data: { message: string } };
+      assert.equal(unknownBody.data.message, inCooldownBody.data.message);
+      assert.equal(
+        mockEmailProvider.sentVerificationEmails.length,
+        1,
+        "Nothing is sent for an unknown address or inside the 60 s cooldown"
       );
-      const aminaAuthHeaders = {
-        "Content-Type": "application/json",
-        Origin: env.frontendUrl,
-        Cookie: `${SESSION_COOKIE_NAME}=${aminaSessionCookie}`,
-        "X-CSRF-Token": aminaCsrf.csrfToken,
-      };
 
-      // 2.1 Authenticated customer cannot request verification for another account
-      const otherAccountResendRes = await fetch(
-        `${baseUrl}/api/v1/auth/resend-verification`,
-        {
-          method: "POST",
-          headers: aminaAuthHeaders,
-          body: JSON.stringify({
-            type: "EMAIL",
-            email: "someone.else@example.com",
-          }),
-        }
-      );
-      assert.equal(otherAccountResendRes.status, 403);
-      assert.equal(mockEmailProvider.sentVerificationEmails.length, 0);
+      const invalidEmailRes = await publicResend("not-an-email");
+      assert.equal(invalidEmailRes.status, 400);
 
-      // 2.2 Provider unavailable: when email provider is unconfigured, user is NOT marked verified,
-      // no fake delivery is claimed, generic 200 is returned, and internal failure audit event is recorded
+      // 2.3 Provider unavailable: generic 200, nothing sent, account NOT marked verified.
+      await passCooldown(aminaId);
       mockEmailProvider.setConfigured(false);
-      const unconfResendRes = await fetch(
-        `${baseUrl}/api/v1/auth/resend-verification`,
-        {
-          method: "POST",
-          headers: aminaAuthHeaders,
-          body: JSON.stringify({ type: "EMAIL" }),
-        }
-      );
+      const unconfResendRes = await publicResend("amina.verify@example.com");
       assert.equal(unconfResendRes.status, 200);
-      assert.equal(mockEmailProvider.sentVerificationEmails.length, 0);
-
+      assert.equal(mockEmailProvider.sentVerificationEmails.length, 1);
       const [userAfterUnconf] = await tx
         .select()
         .from(users)
@@ -303,131 +319,78 @@ test("2. Email Verification & Resend Protection (POST /api/v1/auth/resend-verifi
         null,
         "User must not be marked verified when email provider is unavailable"
       );
-
-      // Re-enable mock email provider
       mockEmailProvider.setConfigured(true);
 
-      // 2.3 Email verification delivery through mock provider + concurrent resend protection
+      // 2.4 Resend after the cooldown: exactly one new email even for concurrent requests.
+      await passCooldown(aminaId);
       const [concurrentRes1, concurrentRes2] = await Promise.all([
-        fetch(`${baseUrl}/api/v1/auth/resend-verification`, {
-          method: "POST",
-          headers: aminaAuthHeaders,
-          body: JSON.stringify({ type: "EMAIL" }),
-        }),
-        fetch(`${baseUrl}/api/v1/auth/resend-verification`, {
-          method: "POST",
-          headers: aminaAuthHeaders,
-          body: JSON.stringify({ type: "EMAIL" }),
-        }),
+        publicResend("amina.verify@example.com"),
+        publicResend("amina.verify@example.com"),
       ]);
-
-      const statuses = [concurrentRes1.status, concurrentRes2.status].sort();
-      assert.deepEqual(
-        statuses,
-        [200, 429],
-        "Concurrent resend requests must allow one and block the duplicate with 429 cooldown"
-      );
+      assert.equal(concurrentRes1.status, 200);
+      assert.equal(concurrentRes2.status, 200);
       assert.equal(
         mockEmailProvider.sentVerificationEmails.length,
-        1,
+        2,
         "Exactly one verification email must be sent on concurrent requests"
       );
 
-      const sentEmail1 = mockEmailProvider.sentVerificationEmails[0];
-      assert.equal(sentEmail1.toEmail, "amina.verify@example.com");
+      const sentEmail = mockEmailProvider.sentVerificationEmails[1];
+      assert.equal(sentEmail.toEmail, "amina.verify@example.com");
+      assert.equal(sentEmail.expiresInMinutes, 30);
       assert.match(
-        sentEmail1.verificationUrl,
+        sentEmail.verificationUrl,
         /^http:\/\/localhost:3000\/verify-email#token=[A-Za-z0-9_-]{43}$/,
         "Verification link must carry the 32-byte token in the URL fragment (#token=...)"
       );
-      const rawToken1 = extractTokenFromFragmentUrl(sentEmail1.verificationUrl)!;
-      assert.ok(rawToken1);
+      const rawToken2 = extractTokenFromFragmentUrl(sentEmail.verificationUrl)!;
+      assert.ok(rawToken2);
+      assert.notEqual(rawToken2, registrationToken);
 
-      // Verify SHA-256 hash stored in PostgreSQL (never raw token) and 24-hour expiry
-      const storedTokens1 = await tx
+      // Only the SHA-256 hash is stored, with a 30-minute expiry; the earlier token is invalidated.
+      const liveTokens = await tx
         .select()
         .from(verificationTokens)
-        .where(eq(verificationTokens.userId, aminaId));
-      assert.equal(storedTokens1.length, 1);
-      assert.equal(storedTokens1[0].tokenHash, hashToken(rawToken1));
-      assert.notEqual(storedTokens1[0].tokenHash, rawToken1);
-      const ttlDiffMs =
-        storedTokens1[0].expiresAt.getTime() -
-        storedTokens1[0].createdAt.getTime();
-      assert.equal(ttlDiffMs, EMAIL_VERIFICATION_TTL_MS);
-
-      // 2.4 Resend cooldown blocks immediate sequential resend
-      const cooldownBlockedRes = await fetch(
-        `${baseUrl}/api/v1/auth/resend-verification`,
-        {
-          method: "POST",
-          headers: aminaAuthHeaders,
-          body: JSON.stringify({ type: "EMAIL" }),
-        }
+        .where(
+          and(
+            eq(verificationTokens.userId, aminaId),
+            isNull(verificationTokens.usedAt)
+          )
+        );
+      assert.equal(liveTokens.length, 1, "Issuing a new link must invalidate older ones");
+      assert.equal(liveTokens[0].tokenHash, hashToken(rawToken2));
+      assert.notEqual(liveTokens[0].tokenHash, rawToken2);
+      assert.equal(
+        liveTokens[0].expiresAt.getTime() - liveTokens[0].createdAt.getTime(),
+        EMAIL_VERIFICATION_TTL_MS
       );
-      assert.equal(cooldownBlockedRes.status, 429);
-      assert.ok(Number(cooldownBlockedRes.headers.get("retry-after")) >= 1);
-      assert.equal(mockEmailProvider.sentVerificationEmails.length, 1);
+      assert.equal(EMAIL_VERIFICATION_TTL_MS, 30 * 60 * 1000);
 
-      // Backdate the first token's created_at by 61 seconds so cooldown expires, then resend:
-      // Prior unused token must be invalidated (used_at IS NOT NULL) when new token is issued!
-      const pastCreatedAt = new Date(Date.now() - 61_000);
-      await tx
-        .update(verificationTokens)
-        .set({ createdAt: pastCreatedAt })
-        .where(eq(verificationTokens.id, storedTokens1[0].id));
-
-      const resendAfterCooldownRes = await fetch(
-        `${baseUrl}/api/v1/auth/resend-verification`,
-        {
-          method: "POST",
-          headers: aminaAuthHeaders,
-          body: JSON.stringify({ type: "EMAIL" }),
-        }
-      );
-      assert.equal(resendAfterCooldownRes.status, 200);
-      assert.equal(mockEmailProvider.sentVerificationEmails.length, 2);
-
-      const rawToken2 = extractTokenFromFragmentUrl(
-        mockEmailProvider.sentVerificationEmails[1].verificationUrl
-      )!;
-      assert.notEqual(rawToken2, rawToken1);
-
-      // Verify rawToken1 was invalidated when rawToken2 was issued
-      const oldTokenVerifyRes = await fetch(
-        `${baseUrl}/api/v1/auth/verify-email`,
-        {
-          method: "POST",
-          headers: aminaAuthHeaders,
-          body: JSON.stringify({ token: rawToken1 }),
-        }
-      );
+      const oldTokenVerifyRes = await fetch(`${baseUrl}/api/v1/auth/verify-email`, {
+        method: "POST",
+        headers: anonHeaders,
+        body: JSON.stringify({ token: registrationToken }),
+      });
       assert.equal(oldTokenVerifyRes.status, 400);
       const oldTokenVerifyBody = (await oldTokenVerifyRes.json()) as {
         error: { code: string; message: string };
       };
       assert.equal(oldTokenVerifyBody.error.code, "INVALID_OR_EXPIRED_TOKEN");
 
-      // 2.5 Invalid token & Expired token return identical generic error
-      const invalidTokenRes = await fetch(
-        `${baseUrl}/api/v1/auth/verify-email`,
-        {
-          method: "POST",
-          headers: aminaAuthHeaders,
-          body: JSON.stringify({ token: generateSecureToken() }),
-        }
-      );
+      // 2.5 Invalid and expired tokens return the identical generic error.
+      const invalidTokenRes = await fetch(`${baseUrl}/api/v1/auth/verify-email`, {
+        method: "POST",
+        headers: anonHeaders,
+        body: JSON.stringify({ token: generateSecureToken() }),
+      });
       assert.equal(invalidTokenRes.status, 400);
       const invalidTokenBody = (await invalidTokenRes.json()) as {
         error: { code: string; message: string };
       };
       assert.equal(invalidTokenBody.error.code, "INVALID_OR_EXPIRED_TOKEN");
-      assert.equal(
-        invalidTokenBody.error.message,
-        oldTokenVerifyBody.error.message
-      );
+      assert.equal(invalidTokenBody.error.message, oldTokenVerifyBody.error.message);
 
-      // Test expired token by checking at nowMs + 24h + 1ms via service
+      // Expired: checked 30 minutes + 1 s after issue, via the service with an injected clock.
       await assert.rejects(
         async () =>
           verifyEmailToken(
@@ -445,28 +408,41 @@ test("2. Email Verification & Resend Protection (POST /api/v1/auth/resend-verifi
         }
       );
 
-      // 2.6 Concurrent token consumption: two simultaneous requests with rawToken2 -> only ONE succeeds!
+      // Still unverified, so sign-in is refused with EMAIL_NOT_VERIFIED.
+      const loginBeforeRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+        method: "POST",
+        headers: anonHeaders,
+        body: JSON.stringify({
+          identifier: "amina.verify@example.com",
+          password: "StrongPassword123!",
+        }),
+      });
+      assert.equal(loginBeforeRes.status, 403);
+      const loginBeforeBody = (await loginBeforeRes.json()) as {
+        error: { code: string };
+      };
+      assert.equal(loginBeforeBody.error.code, "EMAIL_NOT_VERIFIED");
+
+      // 2.6 Concurrent consumption of the same token: exactly one succeeds.
       const [verifyConc1, verifyConc2] = await Promise.all([
         fetch(`${baseUrl}/api/v1/auth/verify-email`, {
           method: "POST",
-          headers: aminaAuthHeaders,
+          headers: anonHeaders,
           body: JSON.stringify({ token: rawToken2 }),
         }),
         fetch(`${baseUrl}/api/v1/auth/verify-email`, {
           method: "POST",
-          headers: aminaAuthHeaders,
+          headers: anonHeaders,
           body: JSON.stringify({ token: rawToken2 }),
         }),
       ]);
-
-      const verifyStatuses = [verifyConc1.status, verifyConc2.status].sort();
       assert.deepEqual(
-        verifyStatuses,
+        [verifyConc1.status, verifyConc2.status].sort(),
         [200, 400],
         "Concurrent consumption of the same email verification token must succeed once (200) and reject the second (400)"
       );
 
-      // 2.7 Verified timestamp update & Replayed token rejection
+      // 2.7 Verified timestamp set; replaying the used token fails.
       const [verifiedUser] = await tx
         .select()
         .from(users)
@@ -478,7 +454,7 @@ test("2. Email Verification & Resend Protection (POST /api/v1/auth/resend-verifi
 
       const replayRes = await fetch(`${baseUrl}/api/v1/auth/verify-email`, {
         method: "POST",
-        headers: aminaAuthHeaders,
+        headers: anonHeaders,
         body: JSON.stringify({ token: rawToken2 }),
       });
       assert.equal(replayRes.status, 400);
@@ -488,12 +464,39 @@ test("2. Email Verification & Resend Protection (POST /api/v1/auth/resend-verifi
       assert.equal(replayBody.error.code, "INVALID_OR_EXPIRED_TOKEN");
       assert.equal(replayBody.error.message, invalidTokenBody.error.message);
 
-      // 2.8 Already verified account: resend-verification returns generic 200 without generating new tokens
+      // 2.8 After verifying, sign-in works and sets the session cookie.
+      const loginAfterRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+        method: "POST",
+        headers: anonHeaders,
+        body: JSON.stringify({
+          identifier: "amina.verify@example.com",
+          password: "StrongPassword123!",
+        }),
+      });
+      assert.equal(loginAfterRes.status, 200);
+      const aminaSessionCookie = extractCookieValue(
+        loginAfterRes.headers.getSetCookie(),
+        SESSION_COOKIE_NAME
+      )!;
+      assert.ok(aminaSessionCookie);
+
+      // 2.9 Already verified: neither resend route sends an email or creates a token.
       const tokensBeforeAlreadyVerified = await tx
         .select()
         .from(verificationTokens)
         .where(eq(verificationTokens.userId, aminaId));
 
+      await passCooldown(aminaId);
+      const verifiedPublicRes = await publicResend("amina.verify@example.com");
+      assert.equal(verifiedPublicRes.status, 200);
+
+      const aminaCsrf = await fetchCsrfTokenAndCookie(baseUrl, aminaSessionCookie);
+      const aminaAuthHeaders = {
+        "Content-Type": "application/json",
+        Origin: env.frontendUrl,
+        Cookie: `${SESSION_COOKIE_NAME}=${aminaSessionCookie}`,
+        "X-CSRF-Token": aminaCsrf.csrfToken,
+      };
       const alreadyVerifiedResend = await fetch(
         `${baseUrl}/api/v1/auth/resend-verification`,
         {
@@ -503,12 +506,23 @@ test("2. Email Verification & Resend Protection (POST /api/v1/auth/resend-verifi
         }
       );
       assert.equal(alreadyVerifiedResend.status, 200);
+
+      // An authenticated customer still cannot target another account.
+      const otherAccountResendRes = await fetch(
+        `${baseUrl}/api/v1/auth/resend-verification`,
+        {
+          method: "POST",
+          headers: aminaAuthHeaders,
+          body: JSON.stringify({ type: "EMAIL", email: "someone.else@example.com" }),
+        }
+      );
+      assert.equal(otherAccountResendRes.status, 403);
+
       assert.equal(
         mockEmailProvider.sentVerificationEmails.length,
         2,
         "No new email should be sent when account is already verified"
       );
-
       const tokensAfterAlreadyVerified = await tx
         .select()
         .from(verificationTokens)
@@ -518,6 +532,12 @@ test("2. Email Verification & Resend Protection (POST /api/v1/auth/resend-verifi
         tokensBeforeAlreadyVerified.length,
         "No new verification_tokens row should be created when account is already verified"
       );
+
+      // 2.10 Per-address limit on the public resend route (publicResendVerificationEmailMax = 5
+      // in this app; Amina's address has used all 5), answered with 429 and Retry-After.
+      const limitedRes = await publicResend("amina.verify@example.com");
+      assert.equal(limitedRes.status, 429);
+      assert.ok(Number(limitedRes.headers.get("retry-after")) >= 1);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -571,19 +591,22 @@ test("3. Phone OTP Verification & SMS Provider Limitations (503 when unconfigure
         body: JSON.stringify({
           firstName: "Brian",
           lastName: "Ochieng",
+          email: "brian.ochieng@example.com",
           phoneNumber: "0722 333 444",
           password: "StrongPassword123!",
         }),
       });
       assert.equal(regRes.status, 201);
-      const brianCookie = extractCookieValue(
-        regRes.headers.getSetCookie(),
-        SESSION_COOKIE_NAME
-      )!;
       const regBody = (await regRes.json()) as {
         data: { user: { id: string; phoneNumber: string } };
       };
       const brianId = regBody.data.user.id;
+      // Phone verification happens while signed in, which requires a verified email first.
+      await tx
+        .update(users)
+        .set({ emailVerifiedAt: new Date() })
+        .where(eq(users.id, brianId));
+      const brianCookie = (await createSession({ userId: brianId }, tx)).rawToken;
       assert.equal(regBody.data.user.phoneNumber, "+254722333444");
 
       const brianCsrf = await fetchCsrfTokenAndCookie(baseUrl, brianCookie);
@@ -1141,42 +1164,21 @@ test("4. Password Recovery & Reset (POST /api/v1/auth/forgot-password & POST /ap
         }),
       });
       assert.equal(reg1Res.status, 201);
-      const wanjikuSession1 = extractCookieValue(
-        reg1Res.headers.getSetCookie(),
-        SESSION_COOKIE_NAME
-      )!;
       const wanjikuBody = (await reg1Res.json()) as {
         data: { user: { id: string } };
       };
       const wanjikuId = wanjikuBody.data.user.id;
 
-      // Create a second active session for Wanjiku via POST /login to verify multi-session revocation on reset
-      const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
-        method: "POST",
-        headers: anonHeaders,
-        body: JSON.stringify({
-          identifier: "wanjiku@example.com",
-          password: oldPassword,
-        }),
+      // User 2: a phone-only account. Public sign-up now requires an email address, but phone-only
+      // accounts can still exist (created by the administrator bootstrap), so insert one directly.
+      await tx.insert(users).values({
+        firstName: "Kiprop",
+        lastName: "Koech",
+        phoneNumber: "+254755666777",
+        passwordHash: await hashPassword("KipropPassword123!"),
+        role: "CUSTOMER",
+        status: "ACTIVE",
       });
-      assert.equal(loginRes.status, 200);
-      const wanjikuSession2 = extractCookieValue(
-        loginRes.headers.getSetCookie(),
-        SESSION_COOKIE_NAME
-      )!;
-
-      // Register User 2 (Phone-only account)
-      const reg2Res = await fetch(`${baseUrl}/api/v1/auth/register`, {
-        method: "POST",
-        headers: anonHeaders,
-        body: JSON.stringify({
-          firstName: "Kiprop",
-          lastName: "Koech",
-          phoneNumber: "0755666777",
-          password: "KipropPassword123!",
-        }),
-      });
-      assert.equal(reg2Res.status, 201);
 
       // 4.1 Unknown identifier handling -> returns generic 200 OK, sends no email
       const unknownForgotRes = await fetch(
@@ -1242,6 +1244,23 @@ test("4. Password Recovery & Reset (POST /api/v1/auth/forgot-password & POST /ap
         .update(users)
         .set({ emailVerifiedAt: new Date() })
         .where(eq(users.id, wanjikuId));
+
+      // Sign in twice (two devices) so the reset can be shown to revoke every session.
+      const signIn = async () => {
+        const res = await fetch(`${baseUrl}/api/v1/auth/login`, {
+          method: "POST",
+          headers: anonHeaders,
+          body: JSON.stringify({
+            identifier: "wanjiku@example.com",
+            password: oldPassword,
+          }),
+        });
+        assert.equal(res.status, 200);
+        return extractCookieValue(res.headers.getSetCookie(), SESSION_COOKIE_NAME)!;
+      };
+      const wanjikuSession1 = await signIn();
+      const wanjikuSession2 = await signIn();
+      assert.notEqual(wanjikuSession1, wanjikuSession2);
 
       // 4.4 Verified-email delivery & prior reset token invalidation
       const verifiedForgotRes1 = await fetch(
@@ -1428,6 +1447,13 @@ test("4. Password Recovery & Reset (POST /api/v1/auth/forgot-password & POST /ap
         headers: { Cookie: `${SESSION_COOKIE_NAME}=${wanjikuSession2}` },
       });
       assert.equal(meSess2Res.status, 401);
+
+      // A "your password was changed" security notice was sent, without the password in it.
+      assert.equal(mockEmailProvider.sentPasswordChangedEmails.length, 1);
+      const changedNotice = mockEmailProvider.sentPasswordChangedEmails[0];
+      assert.equal(changedNotice.toEmail, "wanjiku@example.com");
+      assert.equal(changedNotice.rendered.html.includes(newPassword), false);
+      assert.equal(changedNotice.rendered.text.includes(newPassword), false);
 
       // 4.10 Previous password no longer works on POST /api/v1/auth/login
       const oldPwLoginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {

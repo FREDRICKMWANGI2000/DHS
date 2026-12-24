@@ -368,6 +368,8 @@ export async function requestPasswordReset(
 export interface ResetPasswordRequestContext {
   ipAddress: string;
   nowMs?: number;
+  /** Used to send the "your password was changed" security notice. */
+  emailProvider?: EmailDeliveryProvider;
 }
 
 export interface ResetPasswordSuccessResult {
@@ -499,8 +501,10 @@ export async function resetPasswordWithToken(
     const lockedUsers = await tx.execute<{
       id: string;
       status: "ACTIVE" | "DISABLED";
+      email: string | null;
+      first_name: string;
     }>(
-      sql`SELECT id, status
+      sql`SELECT id, status, email, first_name
           FROM users
           WHERE id = ${resetRow.user_id}
           FOR UPDATE`
@@ -566,7 +570,11 @@ export async function resetPasswordWithToken(
       tx
     );
 
-    return { ok: true as const };
+    return {
+      ok: true as const,
+      email: userRow.email,
+      firstName: userRow.first_name,
+    };
   });
 
   if (!outcome.ok) {
@@ -575,6 +583,20 @@ export async function resetPasswordWithToken(
       "INVALID_OR_EXPIRED_TOKEN",
       GENERIC_INVALID_RESET_TOKEN_MESSAGE
     );
+  }
+
+  // Security notice, sent after the change is committed. Best effort: a delivery failure must not
+  // undo or hide a successful reset. The provider never logs the address or message content.
+  const emailProvider = context.emailProvider ?? defaultEmailDeliveryProvider;
+  if (outcome.email && emailProvider.isConfigured()) {
+    try {
+      await emailProvider.sendPasswordChangedEmail({
+        toEmail: outcome.email,
+        firstName: outcome.firstName,
+      });
+    } catch {
+      // Ignored on purpose; see above.
+    }
   }
 
   return {

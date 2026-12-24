@@ -9,7 +9,12 @@ import { auditLogs, sessions, users } from "../src/db/schema";
 import { createApp } from "../src/app";
 import { DbExecutor } from "../src/services/auth/audit.service";
 import { parseAndNormalizeRegisterInput } from "../src/services/auth/auth.schemas";
-import { registerCustomer } from "../src/services/auth/auth.service";
+import {
+  EMAIL_NOT_VERIFIED_MESSAGE,
+  registerCustomer,
+} from "../src/services/auth/auth.service";
+import { createSession } from "../src/services/auth/session.service";
+import { MockEmailDeliveryProvider } from "../src/services/email";
 import { hashToken } from "../src/services/auth/token.service";
 import { MemoryRateLimitStore } from "../src/middleware/rate-limit";
 import {
@@ -78,8 +83,10 @@ async function fetchCsrfTokenAndCookie(
 test("1. Registration Endpoint (POST /api/v1/auth/register) — validation, normalization, anti-enumeration, role safety, session & rollback", async () => {
   await withRolledBackTransaction(async (tx) => {
     const rateLimitStore = new MemoryRateLimitStore();
+    const mockEmailProvider = new MockEmailDeliveryProvider();
     const app = createApp(tx, undefined, {
       rateLimitStore,
+      emailProvider: mockEmailProvider,
       registerIpMax: 50,
       loginIpMax: 50,
     });
@@ -115,6 +122,23 @@ test("1. Registration Endpoint (POST /api/v1/auth/register) — validation, norm
         error: { code: string };
       };
       assert.equal(noContactBody.error.code, "VALIDATION_ERROR");
+
+      // 1.1b Phone number without an email address -> 400 VALIDATION_ERROR (email is required to verify)
+      const phoneOnlyRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
+        method: "POST",
+        headers: anonHeaders,
+        body: JSON.stringify({
+          firstName: "Amina",
+          lastName: "Mwangi",
+          phoneNumber: "0799 000 111",
+          password: "StrongPassword123!",
+        }),
+      });
+      assert.equal(phoneOnlyRes.status, 400);
+      const phoneOnlyBody = (await phoneOnlyRes.json()) as {
+        error: { code: string };
+      };
+      assert.equal(phoneOnlyBody.error.code, "VALIDATION_ERROR");
 
       // 1.2 Invalid email -> 400 VALIDATION_ERROR
       const badEmailRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
@@ -267,30 +291,25 @@ test("1. Registration Endpoint (POST /api/v1/auth/register) — validation, norm
       });
       assert.equal(regRes.status, 201);
 
+      // Registration creates an unverified account and NO session.
       const regCookies = regRes.headers.getSetCookie();
-      const sessionCookie = extractCookieValue(regCookies, SESSION_COOKIE_NAME);
-      const clearedCsrfCtx = extractCookieValue(
-        regCookies,
-        CSRF_CONTEXT_COOKIE_NAME
-      );
-      assert.ok(sessionCookie, "dsh_session HttpOnly cookie must be set on 201");
       assert.equal(
-        clearedCsrfCtx,
-        "",
-        "dsh_csrf_ctx pre-auth cookie must be cleared on registration"
+        extractCookieValue(regCookies, SESSION_COOKIE_NAME),
+        null,
+        "Registration must not sign the user in before the email is verified"
       );
 
       const regJson = (await regRes.json()) as {
         status: string;
         data: {
           user: Record<string, unknown>;
-          csrfRefreshRequired: boolean;
-          csrfEndpoint: string;
+          verificationRequired: boolean;
+          verificationEmailSent: boolean;
         };
       };
       assert.equal(regJson.status, "ok");
-      assert.equal(regJson.data.csrfRefreshRequired, true);
-      assert.equal(regJson.data.csrfEndpoint, "/api/v1/auth/csrf");
+      assert.equal(regJson.data.verificationRequired, true);
+      assert.equal(regJson.data.verificationEmailSent, true);
       assert.equal(regJson.data.user.firstName, "Amina");
       assert.equal(regJson.data.user.lastName, "Mwangi");
       assert.equal(regJson.data.user.email, "amina.mwangi@example.com");
@@ -306,14 +325,71 @@ test("1. Registration Endpoint (POST /api/v1/auth/register) — validation, norm
       assert.equal("passwordHash" in regJson.data.user, false);
       assert.equal("password_hash" in regJson.data.user, false);
 
-      // Verify session exists in PostgreSQL with SHA-256 hash only
-      const [dbSession] = await tx
+      const regSessions = await tx
         .select()
         .from(sessions)
         .where(eq(sessions.userId, String(regJson.data.user.id)));
-      assert.ok(dbSession);
-      assert.equal(dbSession.tokenHash, hashToken(sessionCookie));
-      assert.notEqual(dbSession.tokenHash, sessionCookie);
+      assert.equal(regSessions.length, 0, "No session row may exist after registration");
+
+      // A 30-minute verification email went to the normalized address.
+      const sentToAmina = mockEmailProvider.sentVerificationEmails.filter(
+        (m) => m.toEmail === "amina.mwangi@example.com"
+      );
+      assert.equal(sentToAmina.length, 1);
+      assert.equal(sentToAmina[0].expiresInMinutes, 30);
+
+      // Logging in before verifying is refused with a clear, specific error.
+      const unverifiedLoginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+        method: "POST",
+        headers: anonHeaders,
+        body: JSON.stringify({
+          identifier: "amina.mwangi@example.com",
+          password: "StrongPassword123!",
+        }),
+      });
+      assert.equal(unverifiedLoginRes.status, 403);
+      const unverifiedLoginBody = (await unverifiedLoginRes.json()) as {
+        error: { code: string; message: string };
+      };
+      assert.equal(unverifiedLoginBody.error.code, "EMAIL_NOT_VERIFIED");
+      assert.equal(unverifiedLoginBody.error.message, EMAIL_NOT_VERIFIED_MESSAGE);
+      assert.equal(
+        extractCookieValue(unverifiedLoginRes.headers.getSetCookie(), SESSION_COOKIE_NAME),
+        null
+      );
+
+      // A wrong password for an unverified account still gets the generic 401, so the
+      // verification state is only revealed to someone who knows the password.
+      const unverifiedWrongPwRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+        method: "POST",
+        headers: anonHeaders,
+        body: JSON.stringify({
+          identifier: "amina.mwangi@example.com",
+          password: "WrongPassword999!",
+        }),
+      });
+      assert.equal(unverifiedWrongPwRes.status, 401);
+
+      // When the email provider is unavailable the account is still created, unverified, and the
+      // response says the email was NOT sent instead of claiming delivery.
+      mockEmailProvider.setConfigured(false);
+      const noProviderRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
+        method: "POST",
+        headers: anonHeaders,
+        body: JSON.stringify({
+          firstName: "No",
+          lastName: "Provider",
+          email: "no.provider@example.com",
+          password: "StrongPassword123!",
+        }),
+      });
+      assert.equal(noProviderRes.status, 201);
+      const noProviderBody = (await noProviderRes.json()) as {
+        data: { verificationEmailSent: boolean; user: { emailVerifiedAt: string | null } };
+      };
+      assert.equal(noProviderBody.data.verificationEmailSent, false);
+      assert.equal(noProviderBody.data.user.emailVerifiedAt, null);
+      mockEmailProvider.setConfigured(true);
 
       // 1.6 Duplicate email & duplicate phone return identical generic non-enumerating response
       const dupEmailRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
@@ -338,6 +414,7 @@ test("1. Registration Endpoint (POST /api/v1/auth/register) — validation, norm
         body: JSON.stringify({
           firstName: "Other",
           lastName: "User",
+          email: "different.person@example.com",
           phoneNumber: "+254712345678",
           password: "AnotherStrongPassword123!",
         }),
@@ -432,10 +509,6 @@ test("2. Login, Logout, Logout-All, Current User (/me) & Rate Limiting", async (
         }),
       });
       assert.equal(reg1Res.status, 201);
-      const davidRegSessionCookie = extractCookieValue(
-        reg1Res.headers.getSetCookie(),
-        SESSION_COOKIE_NAME
-      )!;
       const davidBody = (await reg1Res.json()) as {
         data: { user: { id: string } };
       };
@@ -453,14 +526,28 @@ test("2. Login, Logout, Logout-All, Current User (/me) & Rate Limiting", async (
         }),
       });
       assert.equal(reg2Res.status, 201);
-      const graceSessionCookie = extractCookieValue(
-        reg2Res.headers.getSetCookie(),
-        SESSION_COOKIE_NAME
-      )!;
       const graceBody = (await reg2Res.json()) as {
         data: { user: { id: string } };
       };
       const graceUserId = graceBody.data.user.id;
+
+      // These tests cover signed-in behaviour, so mark both addresses verified (the verify-email
+      // flow itself is covered in test-auth-verification-recovery.ts) and give each an existing
+      // session, as a verified user who signed in earlier would have.
+      await tx
+        .update(users)
+        .set({ emailVerifiedAt: new Date() })
+        .where(eq(users.id, davidUserId));
+      await tx
+        .update(users)
+        .set({ emailVerifiedAt: new Date() })
+        .where(eq(users.id, graceUserId));
+      const davidRegSessionCookie = (
+        await createSession({ userId: davidUserId }, tx)
+      ).rawToken;
+      const graceSessionCookie = (
+        await createSession({ userId: graceUserId }, tx)
+      ).rawToken;
 
       // 2.1 Login with email & session rotation (passing davidRegSessionCookie revokes it and issues a new token)
       const loginCsrf = await fetchCsrfTokenAndCookie(baseUrl);

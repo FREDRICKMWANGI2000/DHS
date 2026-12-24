@@ -75,7 +75,8 @@ export type SessionRejectionReason =
   | "NOT_FOUND"
   | "REVOKED"
   | "EXPIRED"
-  | "ACCOUNT_DISABLED";
+  | "ACCOUNT_DISABLED"
+  | "EMAIL_NOT_VERIFIED";
 
 export type SessionValidationResult =
   | {
@@ -344,6 +345,34 @@ export async function validateSession(
     return {
       valid: false,
       reason: "ACCOUNT_DISABLED",
+      sessionId: session.id,
+      userId: user.id,
+    };
+  }
+
+  // Sessions of accounts whose email isn't confirmed (e.g. created before verification was enforced at
+  // sign-in) are not honoured: the backend, not the frontend, enforces the verification requirement.
+  if (user.email && !user.emailVerifiedAt) {
+    await executor
+      .update(sessions)
+      .set({ revokedAt: nowDate })
+      .where(and(eq(sessions.id, session.id), isNull(sessions.revokedAt)));
+
+    await recordSecurityAudit(
+      {
+        actorUserId: user.id,
+        action: "auth.session.unverified_email_rejected",
+        entityType: "session",
+        entityId: session.id,
+        ipAddress: options.ipAddress ?? null,
+        metadata: {},
+      },
+      executor
+    );
+
+    return {
+      valid: false,
+      reason: "EMAIL_NOT_VERIFIED",
       sessionId: session.id,
       userId: user.id,
     };

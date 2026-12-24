@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { env } from "../../config/env";
 import { db } from "../../db/client";
-import { normalizePhoneNumber } from "../../db/normalize";
+import { normalizeEmail, normalizePhoneNumber } from "../../db/normalize";
 import { users, verificationTokens } from "../../db/schema";
 import {
   buildEmailVerificationUrl,
@@ -10,6 +10,11 @@ import {
 } from "../email";
 import { defaultSmsDeliveryProvider, SmsDeliveryProvider } from "../sms";
 import { DbExecutor, recordSecurityAudit } from "./audit.service";
+import {
+  checkIdentifierRateLimit,
+  DEFAULT_AUTH_WINDOW_MS,
+  RateLimitStore,
+} from "../../middleware/rate-limit";
 import {
   parseResendVerificationInput,
   parseVerifyEmailInput,
@@ -323,6 +328,12 @@ export interface ResendVerificationSuccessResult {
   type: "EMAIL" | "PHONE";
 }
 
+/** Internal result of issuing an email link: `emailSent` is true only when the provider accepted it. */
+export interface IssuedEmailVerificationResult
+  extends ResendVerificationSuccessResult {
+  emailSent: boolean;
+}
+
 /**
  * Handles `POST /api/v1/auth/resend-verification` for an authenticated user:
  * - Enforces that authenticated customers may only request verification for their own account.
@@ -333,7 +344,7 @@ export interface ResendVerificationSuccessResult {
  *   - Enforces the per-user resend cooldown (`DEFAULT_VERIFICATION_RESEND_COOLDOWN_MS`).
  *   - If no email provider is configured, records an internal delivery failure event and returns
  *     the generic public response without marking verified or pretending delivery succeeded.
- *   - Invalidates prior unused `EMAIL` tokens, stores SHA-256 hash of a new 32-byte token (24h TTL),
+ *   - Invalidates prior unused `EMAIL` tokens, stores SHA-256 hash of a new 32-byte token (30-minute TTL),
  *     and dispatches the fragment verification link via `EmailDeliveryProvider`.
  * - For `PHONE`:
  *   - Delegates to `dispatchPhoneVerificationOtp()`.
@@ -394,18 +405,94 @@ export async function resendVerificationForUser(
     return dispatchPhoneVerificationOtp(actorUser, context, executor);
   }
 
-  return issueAndSendEmailVerification(actorUser.id, context, executor);
+  const issued = await issueAndSendEmailVerification(
+    actorUser.id,
+    context,
+    executor
+  );
+  // Same generic body as before: delivery details stay internal.
+  return { message: issued.message, type: issued.type };
+}
+
+export const DEFAULT_PUBLIC_RESEND_EMAIL_MAX = 3;
+
+export interface PublicEmailVerificationRequestContext extends ResendVerificationContext {
+  rateLimitStore?: RateLimitStore;
+  identifierMaxRequests?: number;
+  identifierWindowMs?: number;
 }
 
 /**
- * Issues a fresh 24-hour email verification token for `userId` and sends it via `EmailDeliveryProvider`.
+ * Handles `POST /api/v1/auth/verification/resend` for people who cannot sign in yet because their email
+ * isn't verified. Always answers with the same generic message, whether or not the address belongs to an
+ * account, is already verified, or is inside the resend cooldown, so it cannot be used to discover accounts.
+ * Limited per IP (route middleware), per email address, and by the per-user resend cooldown.
+ */
+export async function requestPublicEmailVerification(
+  rawBody: unknown,
+  context: PublicEmailVerificationRequestContext,
+  executor: DbExecutor = db
+): Promise<ResendVerificationSuccessResult> {
+  const generic: ResendVerificationSuccessResult = {
+    message: GENERIC_EMAIL_VERIFICATION_RESEND_MESSAGE,
+    type: "EMAIL",
+  };
+
+  const rawEmail =
+    rawBody && typeof rawBody === "object" && typeof (rawBody as { email?: unknown }).email === "string"
+      ? (rawBody as { email: string }).email
+      : "";
+  let email: string;
+  try {
+    email = normalizeEmail(rawEmail);
+  } catch {
+    throw new AuthDomainError(400, "VALIDATION_ERROR", "Please provide a valid email address.");
+  }
+
+  const limit = await checkIdentifierRateLimit({
+    scope: "auth:public_resend_verification:email",
+    normalizedIdentifier: email,
+    clientIp: context.ipAddress,
+    maxRequests: context.identifierMaxRequests ?? DEFAULT_PUBLIC_RESEND_EMAIL_MAX,
+    windowMs: context.identifierWindowMs ?? DEFAULT_AUTH_WINDOW_MS,
+    store: context.rateLimitStore,
+    executor,
+  });
+  if (!limit.allowed) {
+    throw new AuthDomainError(
+      429,
+      "RATE_LIMITED",
+      "Too many verification requests. Please wait before trying again.",
+      limit.retryAfterSeconds
+    );
+  }
+
+  const [user] = await executor
+    .select({ id: users.id, status: users.status, emailVerifiedAt: users.emailVerifiedAt })
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1);
+
+  if (!user || user.status !== "ACTIVE" || user.emailVerifiedAt) return generic;
+
+  try {
+    await issueAndSendEmailVerification(user.id, context, executor);
+  } catch (err: unknown) {
+    // A cooldown or delivery problem must not change the response (no account enumeration).
+    if (!(err instanceof AuthDomainError)) throw err;
+  }
+  return generic;
+}
+
+/**
+ * Issues a fresh 30-minute email verification token for `userId` and sends it via `EmailDeliveryProvider`.
  * Concurrency-safe via `SELECT ... FOR UPDATE` on the `users` row.
  */
 export async function issueAndSendEmailVerification(
   userId: string,
   context: ResendVerificationContext,
   executor: DbExecutor = db
-): Promise<ResendVerificationSuccessResult> {
+): Promise<IssuedEmailVerificationResult> {
   const emailProvider = context.emailProvider ?? defaultEmailDeliveryProvider;
   const cooldownMs =
     context.cooldownMs ?? DEFAULT_VERIFICATION_RESEND_COOLDOWN_MS;
@@ -582,6 +669,7 @@ export async function issueAndSendEmailVerification(
     return {
       message: GENERIC_EMAIL_VERIFICATION_RESEND_MESSAGE,
       type: "EMAIL",
+      emailSent: false,
     };
   }
 
@@ -594,7 +682,7 @@ export async function issueAndSendEmailVerification(
     toEmail: txResult.toEmail,
     firstName: txResult.firstName,
     verificationUrl,
-    expiresInHours: 24,
+    expiresInMinutes: Math.round(EMAIL_VERIFICATION_TTL_MS / 60000),
   });
 
   if (!deliveryResult.delivered) {
@@ -626,6 +714,7 @@ export async function issueAndSendEmailVerification(
     return {
       message: GENERIC_EMAIL_VERIFICATION_RESEND_MESSAGE,
       type: "EMAIL",
+      emailSent: true,
     };
   }
 
@@ -648,6 +737,7 @@ export async function issueAndSendEmailVerification(
   return {
     message: GENERIC_EMAIL_VERIFICATION_RESEND_MESSAGE,
     type: "EMAIL",
+    emailSent: true,
   };
 }
 
