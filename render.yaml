@@ -39,6 +39,12 @@ services:
         value: simulated
       - key: ROUTEROS_ENABLED
         value: "false"
+      # Phase 1A features stay off until separately approved. RATE_LIMIT_STORE=postgres would also need
+      # RATE_LIMIT_HMAC_SECRET (set in Render's form, never here); see .env.example.
+      - key: RATE_LIMIT_STORE
+        value: memory
+      - key: JOB_RUNNER_ENABLED
+        value: "false"
       # M-Pesa Daraja SANDBOX only (production payments are refused by the code).
       - key: MPESA_ENVIRONMENT
         value: sandbox

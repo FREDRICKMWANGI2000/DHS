@@ -23,6 +23,8 @@
     "test:routeros": "tsx scripts/test-routeros.ts",
     "test:routeros-provisioning": "tsx scripts/test-routeros-provisioning.ts",
     "test:wifi-lifecycle": "tsx scripts/test-wifi-lifecycle.ts",
+    "test:rate-limit": "tsx scripts/test-rate-limit.ts",
+    "test:jobs": "tsx scripts/test-jobs.ts",
     "routeros:check": "tsx scripts/routeros-check.ts",
     "receipts:demo": "tsx scripts/demo-receipt.ts"
   },

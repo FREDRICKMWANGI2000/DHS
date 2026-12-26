@@ -5,6 +5,7 @@ import { db } from "./db/client";
 import { healthRouter } from "./routes/health";
 import { AuthRouterOptions, createAuthRouter } from "./routes/auth";
 import { createAdminUsersRouter } from "./routes/admin-users";
+import { createAdminJobsRouter } from "./routes/admin-jobs";
 import { createRbacResourcesRouter } from "./routes/rbac-resources";
 import { createServiceCatalogRouter } from "./routes/service-catalog";
 import { createReceiptsRouter } from "./routes/receipts";
@@ -60,6 +61,7 @@ export function createApp(
   app.use("/api/v1/auth", createAuthRouter({ ...authOptions, executor }));
   app.use("/api/v1/services", createServiceCatalogRouter(executor));
   app.use("/api/v1/admin/users", createAdminUsersRouter(executor));
+  app.use("/api/v1/admin/jobs", createAdminJobsRouter({ executor }));
   app.use("/api/v1", createReceiptsRouter({ executor }));
   app.use("/api/v1", createWifiRouter({ ...wifiOptions, executor }));
   app.use("/api/v1", createPaymentsRouter({ ...paymentsOptions, executor }));

@@ -78,6 +78,10 @@ export const ALL_PERMISSIONS = [
   "audit:read",
   "audit:read_all",
   "audit:read_own_events",
+
+  // JOBS (Stage 5 background job queue)
+  "jobs:read",
+  "jobs:manage",
 ] as const;
 
 export type Permission = (typeof ALL_PERMISSIONS)[number];
@@ -139,6 +143,8 @@ const ADMIN_PERMISSIONS: ReadonlyArray<Permission> = [
   "settings:read",
   "settings:update",
   "audit:read",
+  "jobs:read",
+  "jobs:manage",
 ];
 
 const SUPER_ADMIN_PERMISSIONS: ReadonlyArray<Permission> = [

@@ -8,6 +8,7 @@ import {
   createIpRateLimiter,
   defaultRateLimitStore,
   getSafeClientIp,
+  localOnlyRateLimitStore,
   RateLimitStore,
 } from "../middleware/rate-limit";
 import { DbExecutor } from "../services/auth/audit.service";
@@ -40,6 +41,12 @@ import { and as andOp, eq as eqOp } from "drizzle-orm";
 export interface PaymentsRouterOptions extends PaymentFlowDeps {
   executor?: DbExecutor;
   rateLimitStore?: RateLimitStore;
+  /**
+   * Store for the high-frequency status polls (`wifi_guest_status`, `wifi_purchase_status`). These stay
+   * per-process in every mode (decision S6-D6): with N API instances a client can poll up to N x the
+   * limit. Defaults to `rateLimitStore` when a test injects one, otherwise the local memory store.
+   */
+  statusRateLimitStore?: RateLimitStore;
   /** For tests: the configuration status to report instead of reading the environment. */
   configStatus?: MpesaConfigStatus;
   /** Verify right after a callback is stored (default true). Tests turn this off to control timing. */
@@ -148,6 +155,7 @@ export function createPaymentsRouter(options: PaymentsRouterOptions = {}): Route
   const executor = options.executor ?? db;
   const deps: PaymentFlowDeps = { ...options, executor };
   const store = options.rateLimitStore ?? defaultRateLimitStore;
+  const statusStore = options.statusRateLimitStore ?? options.rateLimitStore ?? localOnlyRateLimitStore;
   const router = Router();
   const requireAuth = createAuthenticateMiddleware(executor);
   const configStatus = () => options.configStatus ?? inspectMpesaConfig().status;
@@ -229,7 +237,7 @@ export function createPaymentsRouter(options: PaymentsRouterOptions = {}): Route
   /** GET /api/v1/wifi/guest/purchase: the purchase belonging to this browser's guest cookie. */
   router.get(
     "/wifi/guest/purchase",
-    createIpRateLimiter({ scope: "wifi_guest_status", maxRequests: 900, store, executor }),
+    createIpRateLimiter({ scope: "wifi_guest_status", maxRequests: 900, store: statusStore, executor }),
     async (req: Request, res: Response): Promise<void> => {
       res.setHeader("Cache-Control", "no-store");
       const token = parseCookieHeader(req.headers.cookie)[GUEST_COOKIE_NAME];
@@ -250,7 +258,7 @@ export function createPaymentsRouter(options: PaymentsRouterOptions = {}): Route
   /** GET /api/v1/wifi/purchases/:paymentId (owner, or admin with payments:read_all) */
   router.get(
     "/wifi/purchases/:paymentId",
-    createIpRateLimiter({ scope: "wifi_purchase_status", maxRequests: 900, store, executor }),
+    createIpRateLimiter({ scope: "wifi_purchase_status", maxRequests: 900, store: statusStore, executor }),
     requireAuth,
     async (req: Request, res: Response): Promise<void> => {
       const id = z.uuid().safeParse(req.params.paymentId);

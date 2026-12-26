@@ -12,6 +12,8 @@ export * from "./receipts";
 export * from "./files";
 export * from "./messages";
 export * from "./settings";
+export * from "./rate-limit";
+export * from "./jobs";
 export * from "./relations";
 
 import { users } from "./users";
