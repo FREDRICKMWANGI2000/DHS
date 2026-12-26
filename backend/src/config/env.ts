@@ -145,6 +145,94 @@ export function parsePortalOrigin(raw: string | undefined): string | null {
   return url.origin;
 }
 
+/** Where rate-limit counters are kept. `memory` (default) is per process; `postgres` is shared. */
+export type RateLimitStoreMode = "memory" | "postgres";
+
+/** RATE_LIMIT_STORE: `memory` (default) or `postgres`. Any other value is a configuration error, never a silent default. */
+export function parseRateLimitStoreMode(raw: string | undefined): RateLimitStoreMode {
+  if (raw === undefined || raw.trim() === "") return "memory";
+  const mode = raw.trim().toLowerCase();
+  if (mode !== "memory" && mode !== "postgres") {
+    throw new Error("Invalid 'RATE_LIMIT_STORE': must be 'memory' or 'postgres'.");
+  }
+  return mode;
+}
+
+export const DEFAULT_RATE_LIMIT_QUERY_TIMEOUT_MS = 300;
+
+/** RATE_LIMIT_QUERY_TIMEOUT_MS: whole milliseconds from 50 to 2000 (default 300). */
+export function parseRateLimitQueryTimeoutMs(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return DEFAULT_RATE_LIMIT_QUERY_TIMEOUT_MS;
+  const ms = Number(raw.trim());
+  if (!Number.isInteger(ms) || ms < 50 || ms > 2000) {
+    throw new Error("Invalid 'RATE_LIMIT_QUERY_TIMEOUT_MS': must be a whole number of milliseconds from 50 to 2000.");
+  }
+  return ms;
+}
+
+export const MIN_RATE_LIMIT_HMAC_SECRET_BYTES = 32;
+
+/**
+ * Validates RATE_LIMIT_HMAC_SECRET (decision R20) and returns the decoded key bytes.
+ * Required only when RATE_LIMIT_STORE=postgres. It must be hexadecimal, at least 32 bytes
+ * (64 hex characters, e.g. `openssl rand -hex 32`), not one repeated character, and not the
+ * session secret. There is no fallback to any other secret. Error messages never contain the value.
+ */
+export function validateRateLimitHmacSecret(
+  secret: string | undefined,
+  sessionSecret: string | undefined
+): Buffer {
+  const trimmed = secret?.trim() ?? "";
+  if (!trimmed) {
+    throw new Error(
+      "Missing required environment variable 'RATE_LIMIT_HMAC_SECRET' (required when RATE_LIMIT_STORE=postgres). Generate one with: openssl rand -hex 32"
+    );
+  }
+  if (!/^[0-9a-fA-F]+$/.test(trimmed) || trimmed.length % 2 !== 0) {
+    throw new Error("Invalid 'RATE_LIMIT_HMAC_SECRET': must be hexadecimal (generate with: openssl rand -hex 32).");
+  }
+  if (trimmed.length < MIN_RATE_LIMIT_HMAC_SECRET_BYTES * 2) {
+    throw new Error(
+      `Invalid 'RATE_LIMIT_HMAC_SECRET': must be at least ${MIN_RATE_LIMIT_HMAC_SECRET_BYTES} bytes (${MIN_RATE_LIMIT_HMAC_SECRET_BYTES * 2} hex characters).`
+    );
+  }
+  if (/^(.)\1*$/i.test(trimmed)) {
+    throw new Error("Invalid 'RATE_LIMIT_HMAC_SECRET': must be random, not one repeated character.");
+  }
+  const session = sessionSecret?.trim();
+  if (session && session.toLowerCase() === trimmed.toLowerCase()) {
+    throw new Error("Invalid 'RATE_LIMIT_HMAC_SECRET': must be different from 'SESSION_SECRET'.");
+  }
+  return Buffer.from(trimmed, "hex");
+}
+
+/** JOB_RUNNER_ENABLED: only the exact values `true` or `false` (default `false`). */
+export function parseJobRunnerEnabled(raw: string | undefined): boolean {
+  if (raw === undefined || raw.trim() === "") return false;
+  const v = raw.trim().toLowerCase();
+  if (v !== "true" && v !== "false") throw new Error("Invalid 'JOB_RUNNER_ENABLED': must be 'true' or 'false'.");
+  return v === "true";
+}
+
+function parseBoundedInt(name: string, raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw.trim());
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new Error(`Invalid '${name}': must be a whole number from ${min} to ${max}.`);
+  }
+  return n;
+}
+
+/** Hard maximum for concurrent job handlers (decision J-D4). */
+export const JOB_RUNNER_MAX_CONCURRENCY = 4;
+
+export const parseJobRunnerConcurrency = (raw: string | undefined): number =>
+  parseBoundedInt("JOB_RUNNER_CONCURRENCY", raw, 2, 1, JOB_RUNNER_MAX_CONCURRENCY);
+export const parseJobLeaseMs = (raw: string | undefined): number =>
+  parseBoundedInt("JOB_LEASE_MS", raw, 60_000, 30_000, 300_000);
+export const parseJobPollMaxMs = (raw: string | undefined): number =>
+  parseBoundedInt("JOB_POLL_MAX_MS", raw, 15_000, 1_000, 60_000);
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   port: Number(process.env.BACKEND_PORT || process.env.PORT || 4000),
@@ -189,4 +277,17 @@ export const env = {
     );
   },
   dbDebug: process.env.DB_DEBUG === "true",
+  /** Rate-limit counter store; validated at startup. */
+  rateLimitStore: parseRateLimitStoreMode(process.env.RATE_LIMIT_STORE),
+  /** Query timeout and connect timeout for the dedicated rate-limit pool. */
+  rateLimitQueryTimeoutMs: parseRateLimitQueryTimeoutMs(process.env.RATE_LIMIT_QUERY_TIMEOUT_MS),
+  /** Job queue runner (Stage 5). Off unless JOB_RUNNER_ENABLED=true. */
+  jobRunnerEnabled: parseJobRunnerEnabled(process.env.JOB_RUNNER_ENABLED),
+  jobRunnerConcurrency: parseJobRunnerConcurrency(process.env.JOB_RUNNER_CONCURRENCY),
+  jobLeaseMs: parseJobLeaseMs(process.env.JOB_LEASE_MS),
+  jobPollMaxMs: parseJobPollMaxMs(process.env.JOB_POLL_MAX_MS),
+  /** Decoded HMAC key bytes. Read only in postgres mode; never logged. */
+  get rateLimitHmacKey(): Buffer {
+    return validateRateLimitHmacSecret(process.env.RATE_LIMIT_HMAC_SECRET, process.env.SESSION_SECRET);
+  },
 };

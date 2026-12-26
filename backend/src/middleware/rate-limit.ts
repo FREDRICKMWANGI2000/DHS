@@ -1,6 +1,10 @@
 import { NextFunction, Request, RequestHandler, Response } from "express";
-import { db } from "../db/client";
+import { env } from "../config/env";
+import { db, pool as applicationPool } from "../db/client";
 import { DbExecutor, recordSecurityAudit } from "../services/auth/audit.service";
+import type { RateLimitKeyKind } from "../services/rate-limit/key";
+import { defaultRateLimitLogger, rateLimitFailureReason } from "../services/rate-limit/resilient-store";
+import { createRateLimitRuntime } from "../services/rate-limit/runtime";
 import { sendError } from "../utils/api-response";
 
 export interface RateLimitEntry {
@@ -10,8 +14,8 @@ export interface RateLimitEntry {
 
 /**
  * Replaceable rate-limit store abstraction.
- * Uses an in-memory store for single-instance deployment and can be swapped with a Redis or
- * PostgreSQL store when horizontal scaling is introduced.
+ * RATE_LIMIT_STORE=memory (default): per-process counters. RATE_LIMIT_STORE=postgres: counters shared
+ * in PostgreSQL, with a per-process memory fallback while PostgreSQL is slow or unavailable.
  */
 export interface RateLimitStore {
   increment(
@@ -21,6 +25,33 @@ export interface RateLimitStore {
   ): Promise<RateLimitEntry>;
   reset(key: string): Promise<void>;
   clearAll(): Promise<void>;
+  /**
+   * Optional key builder. Stores that persist keys (PostgreSQL) return an HMAC-based key so no raw
+   * IP, phone number, email or user id is ever stored. Stores without it get the plain key.
+   */
+  keyFor?(kind: RateLimitKeyKind, scope: string, identifier: string): string;
+}
+
+/** Builds the store key for one limit. */
+export function rateLimitKey(store: RateLimitStore, kind: RateLimitKeyKind, scope: string, identifier: string): string {
+  return store.keyFor ? store.keyFor(kind, scope, identifier) : `${kind}:${scope}:${identifier}`;
+}
+
+/**
+ * Records the "limit exceeded" audit event. A failed audit write (for example while the database is
+ * down) is logged without details and does NOT change the outcome: the request is still refused with
+ * 429 (decision S6-D1).
+ */
+async function auditRateLimitExceeded(
+  params: Parameters<typeof recordSecurityAudit>[0],
+  executor: DbExecutor,
+  limitType: "ip" | "identifier"
+): Promise<void> {
+  try {
+    await recordSecurityAudit(params, executor);
+  } catch (err) {
+    defaultRateLimitLogger({ event: "rate_limit.audit_failed", limitType, reason: rateLimitFailureReason(err) });
+  }
 }
 
 export class MemoryRateLimitStore implements RateLimitStore {
@@ -54,7 +85,26 @@ export class MemoryRateLimitStore implements RateLimitStore {
   }
 }
 
-export const defaultRateLimitStore = new MemoryRateLimitStore();
+/**
+ * Store selection, validated at startup (config/env.ts). In postgres mode a missing or invalid
+ * RATE_LIMIT_HMAC_SECRET throws here, so the backend refuses to start. Tests inject their own stores.
+ */
+export const rateLimitRuntime = createRateLimitRuntime(() => new MemoryRateLimitStore(), {
+  mode: env.rateLimitStore,
+  queryTimeoutMs: env.rateLimitQueryTimeoutMs,
+  hmacKey: () => env.rateLimitHmacKey,
+  connectionString: () => env.databaseUrl,
+  adminPool: () => applicationPool,
+});
+
+export const defaultRateLimitStore: RateLimitStore = rateLimitRuntime.store;
+
+/**
+ * Per-process store for the high-frequency payment status scopes (decision S6-D6). It is the same
+ * object as defaultRateLimitStore in memory mode, so nothing changes there. In postgres mode these
+ * scopes are still per process: with N API instances a client can poll up to N x the limit.
+ */
+export const localOnlyRateLimitStore: RateLimitStore = rateLimitRuntime.localStore;
 
 export const DEFAULT_AUTH_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 export const DEFAULT_REGISTER_IP_MAX = 5;
@@ -110,7 +160,7 @@ export function createIpRateLimiter(
     try {
       const nowMs = Date.now();
       const clientIp = getSafeClientIp(req);
-      const key = `ip:${options.scope}:${clientIp}`;
+      const key = rateLimitKey(store, "ip", options.scope, clientIp);
 
       const entry = await store.increment(key, windowMs, nowMs);
       const remaining = Math.max(0, maxRequests - entry.count);
@@ -126,7 +176,7 @@ export function createIpRateLimiter(
       if (entry.count > maxRequests) {
         res.setHeader("Retry-After", String(retryAfterSeconds));
 
-        await recordSecurityAudit(
+        await auditRateLimitExceeded(
           {
             actorUserId: req.auth?.user.id ?? null,
             action: "auth.rate_limit.exceeded",
@@ -141,7 +191,8 @@ export function createIpRateLimiter(
               retryAfterSeconds,
             },
           },
-          executor
+          executor,
+          "ip"
         );
 
         sendError(
@@ -188,7 +239,7 @@ export async function checkIdentifierRateLimit(
   const executor = params.executor ?? db;
   const nowMs = Date.now();
 
-  const key = `id:${params.scope}:${params.normalizedIdentifier}`;
+  const key = rateLimitKey(store, "id", params.scope, params.normalizedIdentifier);
   const entry = await store.increment(key, windowMs, nowMs);
   const retryAfterSeconds = Math.max(
     1,
@@ -196,7 +247,7 @@ export async function checkIdentifierRateLimit(
   );
 
   if (entry.count > maxRequests) {
-    await recordSecurityAudit(
+    await auditRateLimitExceeded(
       {
         actorUserId: null,
         action: "auth.rate_limit.exceeded",
@@ -211,7 +262,8 @@ export async function checkIdentifierRateLimit(
           retryAfterSeconds,
         },
       },
-      executor
+      executor,
+      "identifier"
     );
 
     return {
