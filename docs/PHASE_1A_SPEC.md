@@ -1277,7 +1277,7 @@ As built:
 - The rate-limit store swap gives identical 429 behaviour.
 
 ### 8.4 Gate
-A stage is complete only when its own suite, the 82 existing tests, `test:wifi-compat`, typecheck, lint and both builds pass. Results are labelled *fake-router* or *mock*, as CLAUDE.md requires.
+A stage is complete only when its own suite, the 82 existing tests, `test:wifi-compat`, typecheck, lint and both builds pass. Results are labelled *fake-router* or *mock*, as the project guide requires.
 
 ---
 
