@@ -5,6 +5,8 @@ services:
     name: dsh-api
     runtime: node
     plan: free
+    # Closest Render region to Kenya. It can't be changed after the service is created.
+    region: frankfurt
     # Install from the monorepo root (npm workspaces). Dev dependencies are needed to compile
     # TypeScript and to run drizzle-kit migrations and the catalog seed at start-up.
     buildCommand: npm ci --include=dev && npm run build --workspace=@dsh/backend
